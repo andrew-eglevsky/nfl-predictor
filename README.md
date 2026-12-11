@@ -22,14 +22,14 @@ tools below are still there for deeper use.
 **Making money** (`nflpred/edges.py`, research in `scripts/parlay_lab.py`): the parlay tabs can show
 **Best value** (parlays ranked by expected payout at fair chances: Pinnacle's no-vig moneyline, Kalshi's
 touchdown price, with your profit boost counted; plus single bets priced above fair). Every parlay card shows
-the profit boost it needs to be worth it. The ML Parlays tab adds a Wong teaser of the week (underdogs +1.5 to
+the profit boost it needs to be worth it. The ML Parlays tab adds an underdog teaser each week (a Wong teaser: underdogs +1.5 to
 +2.5 teased 6 points: 77% of legs hit 2010-2026, +10.5% at -120) and a bonus-bet / boost converter that sizes a
 hedge at a second sportsbook so you keep the same amount whichever team wins.
 
 **This week's bets** (top of the page, `app.weekly_bets`, `nflpred/edges.py`): the site is built to maximize
 profit, not picks. Every bet with positive expected value (fair chance x payout - 1) is listed, ranked by expected
 profit, with a suggested stake from the sidebar bankroll: a quarter of the Kelly stake (a tenth for experimental
-bets), capped at 3% of bankroll. It covers the Wong teaser of the week, the boosted Best value parlay with the best
+bets), capped at 3% of bankroll. It covers the underdog teaser, the boosted Best value parlay with the best
 return for its risk (when you enter a boost), moneylines and touchdown props priced above Pinnacle's or Kalshi's fair
 chance, and the experimental head-coach fade (when one coach beat the spread by 5+ points a game over 3+ earlier
 meetings, the other side covered 56.3% in 2002-2026; the site assumes 54%). The parlay tabs open on Best value; Most
