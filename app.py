@@ -33,6 +33,8 @@ from nflpred.props import fetch_event_props, fetch_events, save_snapshot
 from nflpred.scores import realistic_scores, team_score_pmf
 from nflpred.suggest import (RISK_TIERS, SOURCES, TEAM_NAME, american, apply_td_model, market_view, ml_book_prices, ml_legs, ml_prices,
                              risk_parlays, td_book_prices, td_table, value_badge)
+from nflpred.injuries import long_term_out, out_ids, qb_changes, sleeper_players, week_status
+from nflpred.teams import franchise
 from nflpred.weekly import elo_params, next_week, weekly_picks
 
 st.set_page_config(page_title="NFL Week", page_icon="🏈", layout="wide")
@@ -83,9 +85,10 @@ def get_games():
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Running the model (about a minute the first time)...")
-def get_picks(season: int, week: int):
+def get_picks(season: int, week: int, qb_overrides: tuple = ()):
+    """qb_overrides: ((team, quarterback id), ...) for teams whose starter is ruled out."""
     games = get_games()
-    return weekly_picks(games, season, week, params=elo_params(games))[0]
+    return weekly_picks(games, season, week, qb_overrides=dict(qb_overrides) or None, params=elo_params(games))[0]
 
 
 @st.cache_data(show_spinner=False)
@@ -100,13 +103,13 @@ def get_roster(season: int):
         return pd.read_csv(path)
     try:
         from nflpred.td_model import load_roster
-        return load_roster(season)
+        return load_roster(season, max_age_hours=12)
     except Exception:
         return None
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner="Running your touchdown model (a few minutes the first time)...")
-def get_td_model(season: int, week: int, own_lines: tuple | None):
+def get_td_model(season: int, week: int, own_lines: tuple | None, outs: tuple = ()):
     """Your touchdown model's chance to score for every player in the next games. own_lines:
     (game_id, home margin, total) from your game model, used in place of the Vegas line."""
     from nflpred.td_model import load_opportunities, upcoming_probs
@@ -121,7 +124,24 @@ def get_td_model(season: int, week: int, own_lines: tuple | None):
     roster = get_roster(season)
     if roster is None or not len(roster):
         return pd.DataFrame()
-    return upcoming_probs(games, opps, roster)
+    return upcoming_probs(games, opps, roster, out_ids=set(outs))
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def get_sleeper() -> pd.DataFrame:
+    path = os.environ.get("NFLPRED_SLEEPER")
+    try:
+        return sleeper_players(12.0, Path(path) if path else None)
+    except Exception:  # pragma: no cover - network
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=2 * 3600, show_spinner=False)
+def get_injuries(season: int, week: int) -> pd.DataFrame:
+    try:
+        return week_status(season, week)
+    except Exception:  # pragma: no cover - network
+        return pd.DataFrame(columns=["team_fr", "gsis_id", "full_name", "position", "status"])
 
 
 @st.cache_data(show_spinner=False)
@@ -194,17 +214,29 @@ if nw is None:
     notice("No upcoming games in the schedule yet.")
     st.stop()
 season, week = nw
-picks = get_picks(season, week).sort_values("kickoff").reset_index(drop=True)
+# who's playing: this week's official injury report, injured reserve and depth charts
+inj = get_injuries(season, week)
+sleeper = get_sleeper()
+roster = get_roster(season)
+unavailable = out_ids(inj) | long_term_out(sleeper, roster)
+try:
+    qb_swaps = qb_changes(games, season, week, unavailable, inj, sleeper, roster)
+except Exception:  # pragma: no cover - never let this block the page
+    qb_swaps = {}
+picks = get_picks(season, week, tuple(sorted((t, c["new_id"]) for t, c in qb_swaps.items())))
+picks = picks.sort_values("kickoff").reset_index(drop=True)
 market = market_view(lines) if lines else pd.DataFrame()
 prices = ml_prices(lines, books) if lines else pd.DataFrame(columns=["home", "away", "side", "price", "book"])
 legs_ml = ml_legs(picks, prices, market, source).assign(kind="ML")
-td = td_table(props, books, get_roster(season), kalshi) if props or len(kalshi) else pd.DataFrame()
+td = td_table(props, books, roster, kalshi) if props or len(kalshi) else pd.DataFrame()
 td_note = ""
 if source != "market":
     try:
         own = (tuple(zip(picks["game_id"], picks["stats_margin"], picks["stats_total"]))
                if source == "model" and "stats_total" in picks else None)
-        td = apply_td_model(td, get_td_model(season, week, own), picks)
+        td = apply_td_model(td, get_td_model(season, week, own, tuple(sorted(unavailable))), picks)
+        q = inj[inj["status"].isin(["Questionable", "Missed practice"])].set_index("gsis_id")["status"]
+        td["tag"] = td["player_id"].astype(str).map(q).fillna("")
     except Exception as e:  # pragma: no cover - data download problems on the server
         td_note = f"Your touchdown model couldn't run right now ({type(e).__name__}), so market chances are shown."
 legs_td = td.assign(kind="TD") if len(td) else pd.DataFrame()
@@ -268,7 +300,8 @@ def projected(g) -> tuple[str, str, str]:
 
 
 def td_html(team_title: str, df: pd.DataFrame) -> str:
-    rows = [{"player": r["player"], "p": r["p_win"], "odds": odds(r["price"], r["book"]), "pay": wins_html(r["price"])}
+    rows = [{"player": r["player"], "p": r["p_win"], "odds": odds(r["price"], r["book"]), "pay": wins_html(r["price"]),
+             "tag": r.get("tag") or ""}
             for r in df.sort_values("p_win", ascending=False).to_dict("records")]
     return ui.td_rows(team_title, rows)
 
@@ -296,7 +329,15 @@ def matchup_row(g) -> str:
         price = leg["price"] if leg is not None else np.nan
         vals[side] = (p, odds(price, leg["book"]) if pd.notna(price) else "", wins_html(price))
     score, spread, total = projected(g)
-    named = [q for q in (g.away_qb, g.home_qb) if isinstance(q, str) and not re.match(r"^\d{2}-\d+$", q)]
+    swaps = [qb_swaps[franchise(t)] for t in (g.away, g.home) if franchise(t) in qb_swaps]
+    named = [qb_swaps[franchise(t)]["new_name"] if franchise(t) in qb_swaps else q
+             for t, q in ((g.away, g.away_qb), (g.home, g.home_qb))]
+    named = [q for q in named if isinstance(q, str) and not re.match(r"^\d{2}-\d+$", q)]
+    gi = inj[inj["team_fr"].isin([franchise(g.away), franchise(g.home)])] if len(inj) else inj
+    rep_html = ui.injury_report([(team_name(t), [(r.status, r.full_name, r.position) for r in
+                                                gi[gi["team_fr"] == franchise(t)].itertuples()]) for t in (g.away, g.home)])
+    qb_out = [q for q in named if len(gi) and
+              ((gi["full_name"].astype(str).str.lower() == q.lower()) & gi["status"].isin(["Out", "Doubtful"])).any()]
     flag, tag = "", "Model differs"
     p_mine = vals["home"][0]
     if source == "market":
@@ -308,6 +349,15 @@ def matchup_row(g) -> str:
         tag = "Vegas differs"
         flag = (f"Your model has the {last_name(g.home)} at {p_mine:.0%}; Vegas has them at {g.p_home_mkt:.0%}. "
                 f"Check for quarterback or injury news before betting on the difference.")
+    if swaps:
+        tag = "QB change"
+        flag = (" ".join(f"{c['out_name']} is ruled out, so your model has {c['new_name']} starting." for c in swaps)
+                + " Win chances and scores are based on that. " + flag).strip()
+    if qb_out:
+        tag = "QB on injury report"
+        flag = (f"{' and '.join(qb_out)} {'is' if len(qb_out) == 1 else 'are'} listed Out or Doubtful and no "
+                f"backup could be named, so the numbers assume he plays. Check who starts before betting this "
+                f"game. " + flag).strip()
     facts = None
     if source == "model":
         facts = [("Your line", spread), ("Vegas line", vegas_line(g)), ("Your total", total)]
@@ -316,7 +366,7 @@ def matchup_row(g) -> str:
                           home_odds=vals["home"][1], away_pay=vals["away"][2], home_pay=vals["home"][2],
                           projected=score, spread=spread, total=total,
                           qbs=" and ".join(named) if len(named) == 2 else "", flag=flag, tds=game_tds(g),
-                          facts=facts, flag_tag=tag)
+                          facts=facts, flag_tag=tag, injuries=rep_html)
 
 
 def parlay_html(title: str, r: dict, sub: str) -> str:

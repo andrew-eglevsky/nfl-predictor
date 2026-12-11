@@ -68,14 +68,28 @@ def load_opportunities(seasons, refresh: bool = False) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def load_roster(season: int, refresh: bool = False) -> pd.DataFrame:
+def load_roster(season: int, refresh: bool = False, max_age_hours: float | None = None) -> pd.DataFrame:
+    """Season roster (latest team and status for each player). max_age_hours: download again
+    when the saved copy is older than that (rosters change through the season)."""
+    import time
     path = config.DATA_DIR / f"roster_{season}.csv"
-    if refresh or not path.exists():
-        _download(ROSTER_URL.format(season=season), path)
+    stale = max_age_hours is not None and path.exists() and time.time() - path.stat().st_mtime > max_age_hours * 3600
+    if refresh or stale or not path.exists():
+        tmp = path.with_suffix(".csv.part")
+        try:
+            _download(ROSTER_URL.format(season=season), tmp)
+            tmp.replace(path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            if not path.exists():
+                raise
     r = pd.read_csv(path, low_memory=False)
     name = r["full_name"] if "full_name" in r else r.get("player_name")
-    return pd.DataFrame({"player_id": r["gsis_id"], "full_name": name, "team": r["team"],
-                         "position": r.get("position")}).dropna(subset=["player_id", "full_name"])
+    out = pd.DataFrame({"player_id": r["gsis_id"], "full_name": name, "team": r["team"],
+                        "position": r.get("position")})
+    if "status" in r:
+        out["status"] = r["status"]
+    return out.dropna(subset=["player_id", "full_name"])
 
 
 def norm_name(name: str) -> str:
@@ -204,12 +218,63 @@ def calibrate(games: pd.DataFrame, opps: pd.DataFrame, test_seasons, **kw) -> tu
     return summary, calib
 
 
-def upcoming_probs(games: pd.DataFrame, opps: pd.DataFrame, roster: pd.DataFrame, **kw) -> pd.DataFrame:
-    """Model P(anytime TD) for every rostered player in the next unplayed games."""
+POS_GROUP = {"RB": "RB", "FB": "RB", "HB": "RB", "WR": "REC", "TE": "REC", "QB": "QB"}
+
+
+def missed_games(pg: pd.DataFrame) -> dict:
+    """(player, team) -> number of the team's games since the player's latest game for it."""
+    pg = pg[pd.to_datetime(pg["kickoff"], errors="coerce").notna()]
+    if pg.empty:
+        return {}
+    k = pd.to_datetime(pg["kickoff"]).astype("int64")
+    pg = pg.assign(k=k.to_numpy())
+    team_games = pg.drop_duplicates(["team", "game_id"])
+    by_team = {t: np.sort(v.to_numpy()) for t, v in team_games.groupby("team")["k"]}
+    last = pg.groupby(["player_id", "team"])["k"].max()
+    return {(str(pid), t): int(len(by_team[t]) - np.searchsorted(by_team[t], v, side="right"))
+            for (pid, t), v in last.items()}
+
+
+def redistribute(r: pd.DataFrame, out_ids, missed: dict, half_life: float) -> pd.DataFrame:
+    """Drop players who aren't playing and hand their share of the team's touchdown chances to
+    healthy teammates at the same position (RB, WR/TE, QB; the whole team if none), in
+    proportion to each teammate's own share.
+
+    Teammates' shares are recency-weighted averages of games they played, so a player who has
+    already missed games is partly accounted for: only the part of their share still in
+    teammates' averages, 0.5 ** (missed games / half-life), is handed on. A player ruled out
+    after playing last week passes on his whole share; one on injured reserve for two months
+    passes on about a third."""
+    out = r["player_id"].astype(str).isin({str(x) for x in out_ids})
+    if not out.any():
+        return r
+    grp = r["position"].map(POS_GROUP).fillna("OTHER")
+    fresh = np.array([0.5 ** (missed.get((str(p), t), 0) / half_life) for p, t in zip(r["player_id"], r["team"])])
+    lost = (r["share"] * fresh)[out]
+    keep = ~out
+    add = pd.Series(0.0, index=r.index)
+    for (team, g), v in lost.groupby([r.loc[out, "team"], grp[out]]).sum().items():
+        mates = keep & (r["team"] == team) & (grp == g)
+        if r.loc[mates, "share"].sum() <= 0:
+            mates = keep & (r["team"] == team)
+        tot = r.loc[mates, "share"].sum()
+        if tot > 0:
+            add[mates] += v * r.loc[mates, "share"] / tot
+    res = r[keep].copy()
+    res["share"] = res["share"] + add[keep]
+    return res
+
+
+def upcoming_probs(games: pd.DataFrame, opps: pd.DataFrame, roster: pd.DataFrame, out_ids=None,
+                   **kw) -> pd.DataFrame:
+    """Model P(anytime TD) for every rostered player in the next unplayed games.
+    out_ids: players not playing this week (ruled Out/Doubtful, injured reserve, off the active
+    roster). They are dropped and their share goes to teammates (see redistribute)."""
     m = TDModel(**kw).fit(opps, games)
     pg = m.player_games(opps)
-    pg = m.pregame_shares(pg, games[["game_id", "kickoff"]]).merge(
-        implied_team_points(games), on=["game_id", "team"], how="inner")
+    pg = m.pregame_shares(pg, games[["game_id", "kickoff"]])
+    missed = missed_games(pg)
+    pg = pg.merge(implied_team_points(games), on=["game_id", "team"], how="inner")
     recent = pg[pg["season"] >= pg["season"].max() - 2]
     if len(recent) > 500:
         m.fit_calibration(recent["pre_share"], recent["implied"], recent["tds"] > 0)
@@ -225,8 +290,12 @@ def upcoming_probs(games: pd.DataFrame, opps: pd.DataFrame, roster: pd.DataFrame
     # only usage with his current team counts (a traded RB1 isn't his new team's RB1)
     r["share"] = [m.latest_share.get((pid, t)) for pid, t in zip(r["player_id"], r["team"])]
     r = r[r["share"].notna()]
+    r["share_before_injuries"] = r["share"]
+    if out_ids:
+        r = redistribute(r, out_ids, missed, m.half_life)
     p, lam = m.prob(r["share"], r["implied"])
     return pd.DataFrame({"player": r["full_name"], "player_id": r["player_id"], "model_team": r["team"],
                          "game_id": r["game_id"],
                          "position": r["position"], "implied_team_pts": r["implied"], "share": r["share"],
+                         "share_before_injuries": r["share_before_injuries"],
                          "lambda": lam, "p_model": p, "calibration_c": m.c, "calibration_gamma": m.gamma}).sort_values("p_model", ascending=False)

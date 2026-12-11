@@ -275,7 +275,8 @@ def apply_td_model(td: pd.DataFrame, model: pd.DataFrame, picks: pd.DataFrame, m
     """Touchdown rows whose chance to score comes from YOUR touchdown model (td_model.upcoming_probs),
     with the best sportsbook / Kalshi price attached where one exists. Same columns as td_table, plus
     p_market (the market's chance, for reference). Players the model has no usage for are left out."""
-    cols = ["home", "away", "player", "game", "team", "label", "p_win", "price", "book", "ev", "p_market", "p_source"]
+    cols = ["home", "away", "player", "game", "team", "label", "p_win", "price", "book", "ev", "p_market", "p_source",
+            "player_id"]
     if model is None or not len(model):
         return pd.DataFrame(columns=cols)
     m = model.merge(picks[["game_id", "home", "away"]], on="game_id", how="inner")

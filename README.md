@@ -19,6 +19,15 @@ bet amount wins and the chance every leg hits. Set your bet amount and sportsboo
 sidebar. Paste your Odds API key there or put it in `.streamlit/secrets.toml`. The command-line
 tools below are still there for deeper use.
 
+**Who's playing** (`nflpred/injuries.py`): each game shows this week's official injury report
+(Out, Doubtful, Questionable; "Missed practice" before game statuses come out). Players ruled
+Out or Doubtful, or on injured reserve/PUP/suspended (Sleeper's free player list and the
+nflverse roster status), are dropped from the touchdown model, and their share goes to healthy
+teammates at the same position (weighted by how recently they last played, so a long absence
+isn't counted twice). When a team's expected starting quarterback is ruled out, the game model
+re-runs with the next quarterback on Sleeper's depth chart (or, without that, the team's most
+recent other starter still on its active roster), the same way it handles any starter change.
+
 **Share it with friends:** push this folder to a GitHub repo, then deploy it free at
 share.streamlit.io and add `ODDS_API_KEY` and `ADMIN_PASSWORD` under the app's Secrets.
 Odds are fetched only when someone with the password presses Refresh, and every visitor sees

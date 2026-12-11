@@ -93,6 +93,11 @@ CSS = f"""
 .td-bar b {{ display: block; height: 100%; background: linear-gradient(90deg, #BC7444, var(--copper)); }}
 .td-pct {{ font-size: 15.5px; text-align: right; font-variant-numeric: lining-nums tabular-nums; }}
 .empty {{ font-size: 13.5px; color: var(--muted); margin: 4px 0; }}
+.inj {{ margin: 0 0 14px; }}
+.inj-h {{ font-size: 12.5px; font-weight: 600; margin: 0 0 4px; }}
+.inj p {{ font-size: 13.5px; line-height: 1.55; color: var(--muted); margin: 0 0 2px; }}
+.inj p b {{ color: var(--ink); font-weight: 700; }}
+.inj .out {{ color: var(--copper-ink); }}
 
 /* parlays */
 .pc {{ background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 16px 18px 14px; margin-bottom: 12px; }}
@@ -208,7 +213,8 @@ def team_line(odds: str, pay: str) -> str:
 def matchup_row(*, kickoff: datetime, away_name: str, home_name: str, p_away: float, p_home: float,
                 away_odds: str = "", home_odds: str = "", away_pay: str = "", home_pay: str = "",
                 projected: str = "", spread: str = "", total: str = "", qbs: str = "", flag: str = "",
-                tds: str = "", facts: list[tuple[str, str]] | None = None, flag_tag: str = "Model differs") -> str:
+                tds: str = "", facts: list[tuple[str, str]] | None = None, flag_tag: str = "Model differs",
+                injuries: str = "") -> str:
     """One game as a list row; clicking it opens the line, quarterbacks, any model note and the
     touchdown chances (tds: HTML from td_columns)."""
     def tm(cls, name, odds, pay):
@@ -228,8 +234,27 @@ def matchup_row(*, kickoff: datetime, away_name: str, home_name: str, p_away: fl
     more = ("<div class='facts'>" + "".join(f"<span>{k} <b>{esc(v)}</b></span>" for k, v in facts) + "</div>"
             if facts else "")
     more += f"<p class='flag'>{esc(flag)}</p>" if flag else ""
+    more += injuries
     more += tds
     return f"<details class='gm'><summary>{row}</summary><div class='more'>{more}</div></details>"
+
+
+def injury_report(teams: list[tuple[str, list[tuple[str, str, str]]]]) -> str:
+    """teams: [(team name, [(status, player, position), ...]), ...] from this week's report."""
+    lines = []
+    for team, rows in teams:
+        if not rows:
+            continue
+        parts = []
+        for status in ("Out", "Doubtful", "Questionable", "Missed practice"):
+            names = [f"{esc(n)} ({esc(pos)})" if pos else esc(n) for st, n, pos in rows if st == status]
+            if names:
+                cls = " class='out'" if status in ("Out", "Doubtful") else ""
+                parts.append(f"<span{cls}>{status}:</span> " + ", ".join(names))
+        lines.append(f"<p><b>{esc(team)}</b> " + ". ".join(parts) + ".</p>")
+    if not lines:
+        return ""
+    return "<div class='inj'><div class='inj-h caps'>Injury report</div>" + "".join(lines) + "</div>"
 
 
 def day_list(day: str, rows: list[str]) -> str:
@@ -242,7 +267,8 @@ def td_rows(team_name: str, rows: list[dict]) -> str:
     if not rows:
         return head + "<p class='empty'>No touchdown prices for this team yet.</p>"
     return head + "".join(
-        f"<div class='td'><div><div class='name'>{esc(r['player'])}</div>{team_line(r['odds'], r['pay'])}</div>"
+        f"<div class='td'><div><div class='name'>{esc(r['player'])}</div>"
+        f"{team_line(', '.join(x for x in (r.get('tag', ''), r['odds']) if x), r['pay'])}</div>"
         f"<div class='td-bar'><b style='width:{min(r['p'], 1) * 100:.0f}%'></b></div>"
         f"<div class='td-pct'>{r['p']:.0%}</div></div>" for r in rows)
 
