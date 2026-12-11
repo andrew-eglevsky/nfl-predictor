@@ -550,7 +550,7 @@ def weekly_bets():
         wl = wl[wl["game"].isin(open_games)] if len(wl) else wl
         if len(wl) >= 2:
             two = wl.head(2)
-            add("Underdog +6 parlay: " + " and ".join(two["label"].str.replace(r" \(from .*\)", "", regex=True)),
+            add("Spread parlay: " + " and ".join(two["label"].str.replace(r" \(from .*\)", "", regex=True)),
                 "2 teams, 6 points, at −120 (DraftKings' usual price; check it)",
                 float(np.prod(two["chance"])) * edges.TEASER_PRICE - 1, edges.TEASER_PRICE, "proven")
         if boost > 0:
@@ -666,7 +666,7 @@ def value_singles(v: pd.DataFrame, title: str) -> str:
 def teaser_block():
     legs = edges.wong_legs(lines)
     legs = legs[legs["game"].isin(open_games)] if len(legs) else legs
-    st.markdown("<div class='section-h'>Underdog +6 parlay</div>", unsafe_allow_html=True)
+    st.markdown("<div class='section-h'>Spread parlay</div>", unsafe_allow_html=True)
     hint("Two underdogs, each given 6 extra points on the spread, in one bet that pays less than a normal parlay: at "
          "−120 you bet 1.2u to win 1u, and both teams must cover. The site only suggests underdogs of +1.5 to +2.5, because moving them "
          "to +7.5 to +8.5 crosses 3 and 7, the two most common NFL margins. From 2010 to 2026 legs like these "
@@ -676,13 +676,13 @@ def teaser_block():
          "price first. A tie on a leg refunds the bet. Sportsbooks list it under Teasers: pick 6 points and the "
          "two teams.")
     if len(legs) < 2:
-        notice("No underdog +6 parlay yet this week: it needs two underdogs of +1.5 to +2.5. Lines move through the week, "
+        notice("No spread parlay yet this week: it needs two underdogs of +1.5 to +2.5. Lines move through the week, "
                "so check again after updating game odds.")
         return
     two = legs.head(2)
     p_all = float(np.prod(two["chance"]))
     ev = p_all * edges.TEASER_PRICE - 1
-    card = ui.parlay_card("Underdog +6 parlay", None, [{"label": r.label, "p": r.chance, "odds": ""} for r in two.itertuples()],
+    card = ui.parlay_card("Spread parlay", None, [{"label": r.label, "p": r.chance, "odds": ""} for r in two.itertuples()],
                           "−120", f"{ui.stake_text(stake)} wins", money(stake * (edges.TEASER_PRICE - 1)), p_all,
                           "2 teams, 6 points, at DraftKings.",
                           foot=ui.boost_line(f"Expected about +{ev:.0%} at −120, DraftKings' usual price for it; check "
@@ -735,15 +735,15 @@ def track_block():
     hint(f"Units won or lost each season, {track.FIRST} to {track.LAST}, betting 1u at the closing moneylines, with "
          "every season predicted using only earlier seasons. \"No boost\" is the site's three parlays a week, one "
          "per risk level, picked from the source in the sidebar. Each boosted column is one Best value parlay of 3+ "
-         "legs a week with a 30% profit boost; you can boost only one parlay a week, so pick one level. \"Underdog +6 parlay\" is "
-         "one two-underdog +6 parlay a week. Boosted results ran "
+         "legs a week with a 30% profit boost; you can boost only one parlay a week, so pick one level. \"Spread parlay\" is "
+         "one two-team spread parlay a week. Boosted results ran "
          f"ahead of what the odds predicted (about {signed(track.BOOST30['Safer'][2])}u, "
          f"{signed(track.BOOST30['Balanced'][2])}u and {signed(track.BOOST30['Long Shot'][2])}u a season for "
          f"Safer, Balanced and Long Shot), so expect less. "
          f"{track.LAST} is a partial season.")
     t = track.table()
     cols = [(f"nb_{source}", f"No boost ({SOURCES[source]})"), ("boost_safer", "Safer, boosted"),
-            ("boost_bal", "Balanced, boosted"), ("boost_long", "Long Shot, boosted"), ("teaser", "Underdog +6 parlay")]
+            ("boost_bal", "Balanced, boosted"), ("boost_long", "Long Shot, boosted"), ("teaser", "Spread parlay")]
     st.markdown(ui.track_table(t, cols, track.SEASONS), unsafe_allow_html=True)
 
 
@@ -847,7 +847,7 @@ with st.expander("How to read this page"):
 - **This week's bets** (top of the page) lists every bet with positive expected value (EV: the fair chance of
   winning times what it pays, minus 1), ranked by expected profit, with a suggested stake: a quarter of the Kelly
   amount for your bankroll (a tenth for experimental bets), never more than 3% of it. Tiers say how sure the edge is:
-  *Boost math* (the boost creates it), *Proven, 17 seasons* (the underdog +6 parlay), *Priced above fair* (a price beats
+  *Boost math* (the boost creates it), *Proven, 17 seasons* (the spread parlay), *Priced above fair* (a price beats
   Pinnacle's no-vig chance or Kalshi's), *Experimental* (the coach fade: found in 2002–2026 data, not yet proven).
 - **Win chance** comes from the source picked under **Win chances from** in the sidebar. *Your model + Vegas line*
   (the default) blends your stats with the betting line; it was the most accurate in tests on 2010 to 2026 games.
@@ -866,7 +866,7 @@ with st.expander("How to read this page"):
   worth it, judged by fair chances (Pinnacle's price with its cut removed for teams, Kalshi's for touchdowns).
 - **Best value** ranks parlays by expected payout at those fair chances, with your boost counted, and lists single bets
   priced above fair. Without a boost, only legs that pay more than their fair chance are used.
-- **Underdog +6 parlay**: two underdogs of +1.5 to +2.5, each given 6 extra points. Legs like these hit 77% from
+- **Spread parlay**: two underdogs of +1.5 to +2.5, each given 6 extra points. Legs like these hit 77% from
   2010 to 2026, and two-team bets at −120 returned +10.5%. Sportsbooks list it under Teasers (6 points).
 - **Bonus bets and boosts**: bet the promo on one team and cash on the other at another sportsbook; the site sizes the
   second bet so you keep the same amount whichever team wins.
