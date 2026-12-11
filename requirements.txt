@@ -1,0 +1,6 @@
+pandas>=2.0
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.3
+openpyxl>=3.0       # reads the free opening-lines spreadsheet (feature_lab2.py)
+streamlit>=1.32         # the app (Streamlit Community Cloud installs from this file)

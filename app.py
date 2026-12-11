@@ -1,0 +1,343 @@
+"""NFL Week: every matchup with each team's chance to win and what a bet pays, touchdown
+chances for every player, and moneyline and touchdown parlays at three risk levels (each
+parlay at one sportsbook, never paying less than even money).
+
+    pip install -r requirements-app.txt
+    streamlit run app.py
+
+Chances to win come from the live betting market (no-vig price from the sharpest book), which
+moves within minutes of quarterback and injury news. The project's model is shown as a second
+opinion and flagged when it disagrees by 8+ points (usually news the model hasn't caught).
+
+Optional settings (.streamlit/secrets.toml or environment variables):
+    ODDS_API_KEY   = "..."   # The Odds API key (free plan: 500 credits/month)
+    ADMIN_PASSWORD = "..."   # if set, only someone with the password can refresh odds (public sites)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from nflpred import config, ui
+from nflpred.data import load_games
+from nflpred.kalshi import live_td
+from nflpred.odds import fetch_odds
+from nflpred.props import fetch_event_props, fetch_events, save_snapshot
+from nflpred.scores import realistic_scores, team_score_pmf
+from nflpred.suggest import (RISK_TIERS, TEAM_NAME, american, market_view, ml_book_prices, ml_legs, ml_prices,
+                             risk_parlays, td_book_prices, td_table, value_badge)
+from nflpred.weekly import elo_params, next_week, weekly_picks
+
+st.set_page_config(page_title="NFL Week", page_icon="🏈", layout="wide")
+SNAP_DIR = config.DATA_DIR / "odds"
+BOOK_NAMES = {"draftkings": "DraftKings", "fanduel": "FanDuel", "betmgm": "BetMGM", "williamhill_us": "Caesars",
+              "espnbet": "ESPN BET", "betrivers": "BetRivers", "fanatics": "Fanatics", "ballybet": "Bally Bet",
+              "hardrockbet": "Hard Rock", "betonlineag": "BetOnline", "bovada": "Bovada", "pinnacle": "Pinnacle",
+              "lowvig": "LowVig", "mybookieag": "MyBookie", "betus": "BetUS", "kalshi": "Kalshi"}
+DISAGREE = 0.08
+
+st.markdown(ui.CSS, unsafe_allow_html=True)
+
+
+esc, money = ui.esc, ui.money
+
+
+def book(k) -> str:
+    return BOOK_NAMES.get(k, str(k))
+
+
+def secret(name: str):
+    paths = [Path.home() / ".streamlit/secrets.toml", Path.cwd() / ".streamlit/secrets.toml",
+             Path(__file__).resolve().parent / ".streamlit/secrets.toml"]
+    if any(p.exists() for p in paths):       # touching st.secrets without a file prints a warning
+        try:
+            return st.secrets[name]
+        except Exception:
+            pass
+    return os.environ.get(name)
+
+
+def latest(pattern: str) -> Path | None:
+    files = sorted(SNAP_DIR.glob(pattern), key=lambda p: p.stat().st_mtime) if SNAP_DIR.exists() else []
+    return files[-1] if files else None
+
+
+def stamp(p: Path | None) -> str:
+    if not p:
+        return "Not loaded yet"
+    t = datetime.fromtimestamp(p.stat().st_mtime)
+    return f"{t:%a}, {t:%b} {t.day} at {ui.clock(t)}"
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Loading this week's games...")
+def get_games():
+    path = os.environ.get("NFLPRED_GAMES")
+    return load_games(path, refresh=path is None)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Running the model (about a minute the first time)...")
+def get_picks(season: int, week: int):
+    games = get_games()
+    return weekly_picks(games, season, week, params=elo_params(games))[0]
+
+
+@st.cache_data(show_spinner=False)
+def get_pmf():
+    return team_score_pmf(get_games())
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner="Loading team rosters...")
+def get_roster(season: int):
+    path = os.environ.get("NFLPRED_ROSTER")
+    if path:
+        return pd.read_csv(path)
+    try:
+        from nflpred.td_model import load_roster
+        return load_roster(season)
+    except Exception:
+        return None
+
+
+@st.cache_data(show_spinner=False)
+def read_json(path: str, mtime: float):
+    return json.loads(Path(path).read_text())
+
+
+@st.cache_data(show_spinner=False)
+def read_csv(path: str, mtime: float):
+    return pd.read_csv(path)
+
+
+# ----------------------------------------------------------------------------- sidebar
+
+ADMIN, API_KEY = secret("ADMIN_PASSWORD"), secret("ODDS_API_KEY")
+lines_path, props_path = latest("odds_*.json"), latest("props_*.json")
+lines = read_json(str(lines_path), lines_path.stat().st_mtime) if lines_path else []
+props = read_json(str(props_path), props_path.stat().st_mtime) if props_path else []
+kalshi_path = latest("kalshi_live_*.csv")
+kalshi = read_csv(str(kalshi_path), kalshi_path.stat().st_mtime) if kalshi_path else pd.DataFrame()
+
+with st.sidebar:
+    st.header("Settings")
+    stake = st.number_input("Bet amount ($)", min_value=1.0, max_value=10_000.0, value=10.0, step=5.0)
+    seen = sorted({b["key"] for ev in lines + props for b in ev.get("bookmakers", [])} |
+                  ({"kalshi"} if len(kalshi) else set()))
+    choices = seen or ["draftkings", "fanduel", "betmgm", "williamhill_us", "espnbet"]
+    default = [b for b in ("draftkings", "fanduel") if b in choices] or choices[:2]
+    books = st.multiselect("Your sportsbooks", choices, default=default, format_func=book)
+    st.subheader("Prices")
+    st.markdown(f"<div class='side-meta'>Game odds: <b>{stamp(lines_path)}</b><br>"
+                f"Touchdown odds: <b>{stamp(props_path)}</b><br>"
+                f"Kalshi touchdown prices: <b>{stamp(kalshi_path)}</b></div>", unsafe_allow_html=True)
+    if st.button("Update Kalshi touchdown prices (free)", use_container_width=True, type="primary"):
+        with st.spinner("Getting Kalshi touchdown prices..."):
+            try:
+                live_td(get_games())
+            except Exception as e:
+                st.error(f"Kalshi didn't respond ({e}). Try again in a minute.")
+        st.rerun()
+    key = API_KEY or (None if ADMIN else st.text_input("Odds API key", type="password"))
+    can_refresh = bool(key) and (not ADMIN or st.text_input("Admin password", type="password") == ADMIN)
+    if st.button("Update game odds (6 credits)", disabled=not can_refresh, use_container_width=True):
+        with st.spinner("Getting game odds..."):
+            fetch_odds(key, "us,eu", "h2h,spreads,totals")
+        st.rerun()
+    if st.button("Update sportsbook touchdown odds (about 1 credit per game)", disabled=not can_refresh,
+                 use_container_width=True):
+        with st.spinner("Getting touchdown odds..."):
+            out = []
+            for ev in fetch_events(key, 7):
+                try:
+                    out.append(fetch_event_props(key, ev["id"])[0])
+                except Exception:
+                    pass
+            save_snapshot(out)
+        st.rerun()
+    if not key:
+        st.caption("Game odds and sportsbook touchdown odds need a free Odds API key. Kalshi prices don't.")
+
+# ----------------------------------------------------------------------------- data
+
+games = get_games()
+nw = next_week(games)
+if nw is None:
+    st.markdown(ui.header(0, "", "") .replace("Week 0", "NFL"), unsafe_allow_html=True)
+    notice("No upcoming games in the schedule yet.")
+    st.stop()
+season, week = nw
+picks = get_picks(season, week).sort_values("kickoff").reset_index(drop=True)
+market = market_view(lines) if lines else pd.DataFrame()
+prices = ml_prices(lines, books) if lines else pd.DataFrame(columns=["home", "away", "side", "price", "book"])
+legs_ml = ml_legs(picks, prices, market).assign(kind="ML")
+td = td_table(props, books, get_roster(season), kalshi) if props or len(kalshi) else pd.DataFrame()
+legs_td = td.assign(kind="TD") if len(td) else pd.DataFrame()
+if len(market):
+    picks = picks.merge(market, on=["home", "away"], how="left")
+else:
+    picks["live_spread"] = picks["live_total"] = picks["p_home_mkt"] = np.nan
+
+
+def team_name(a: str) -> str:
+    return TEAM_NAME.get(a, a)
+
+
+def last_name(a: str) -> str:
+    return team_name(a).split()[-1]
+
+
+def wins_html(price) -> str:
+    return f"{ui.stake_text(stake)} wins <b>{money(stake * (price - 1))}</b>" if pd.notna(price) else ""
+
+
+def odds(price, bk) -> str:
+    return ui.odds_text(american(price), book(bk)) if pd.notna(price) else ""
+
+
+def projected(g) -> tuple[str, str, str]:
+    sp = g.live_spread if pd.notna(g.live_spread) else g.mkt_spread
+    tot = g.live_total if pd.notna(g.live_total) else g.mkt_total
+    if pd.isna(sp) or pd.isna(tot):
+        return g.score, "", ""
+    h, a = realistic_scores([(tot + sp) / 2], [(tot - sp) / 2], get_pmf())
+    h, a = int(h[0]), int(a[0])
+    score = f"{g.home} {h}, {g.away} {a}" if h >= a else f"{g.away} {a}, {g.home} {h}"
+    fav = g.home if sp > 0 else g.away
+    return score, (f"{fav} −{abs(sp):g}" if sp else "Even"), f"{tot:g}"
+
+
+def td_html(team_title: str, df: pd.DataFrame) -> str:
+    rows = [{"player": r["player"], "p": r["p_win"], "odds": odds(r["price"], r["book"]), "pay": wins_html(r["price"])}
+            for r in df.sort_values("p_win", ascending=False).to_dict("records")]
+    return ui.td_rows(team_title, rows)
+
+
+def game_tds(g) -> str:
+    if not len(td):
+        return ui.td_columns([], "Touchdown chances show up after you update Kalshi touchdown prices in the sidebar.")
+    tg = td[td["game"] == f"{g.away}@{g.home}"]
+    if not len(tg):
+        return ui.td_columns([], "No touchdown prices for this game yet.")
+    blocks = [td_html(team_name(t), tg[tg["team"] == t]) for t in (g.away, g.home)]
+    if tg["team"].isna().any():
+        blocks.append(td_html("Other players", tg[tg["team"].isna()]))
+    return ui.td_columns(blocks)
+
+
+def matchup_row(g) -> str:
+    legs_g = legs_ml[legs_ml["game"] == f"{g.away}@{g.home}"].set_index("side")
+    vals = {}
+    for side in ("away", "home"):
+        leg = legs_g.loc[side] if side in legs_g.index else None
+        p = float(leg["p_win"]) if leg is not None else float(getattr(g, f"{side}_win_prob"))
+        price = leg["price"] if leg is not None else np.nan
+        vals[side] = (p, odds(price, leg["book"]) if pd.notna(price) else "", wins_html(price))
+    score, spread, total = projected(g)
+    named = [q for q in (g.away_qb, g.home_qb) if isinstance(q, str) and not re.match(r"^\d{2}-\d+$", q)]
+    flag = ""
+    if pd.notna(g.p_home_mkt) and abs(g.home_win_prob - g.p_home_mkt) >= DISAGREE:
+        flag = (f"Our model has the {last_name(g.home)} at {g.home_win_prob:.0%}, the market {g.p_home_mkt:.0%}. "
+                f"A gap this size usually means quarterback or injury news the model hasn't seen yet, so the "
+                f"market number is shown.")
+    return ui.matchup_row(kickoff=g.kickoff, away_name=team_name(g.away), home_name=team_name(g.home),
+                          p_away=vals["away"][0], p_home=vals["home"][0], away_odds=vals["away"][1],
+                          home_odds=vals["home"][1], away_pay=vals["away"][2], home_pay=vals["home"][2],
+                          projected=score, spread=spread, total=total,
+                          qbs=" and ".join(named) if len(named) == 2 else "", flag=flag, tds=game_tds(g))
+
+
+def parlay_html(title: str, r: dict, sub: str) -> str:
+    legs = [{"label": l["label"], "p": l["p_win"], "odds": american(l["price"]).replace("-", "−")}
+            for l in r["legs_df"].to_dict("records")]
+    return ui.parlay_card(title, value_badge(r["ev"]), legs, american(r["price"]).replace("-", "−"),
+                          f"{ui.stake_text(stake)} wins", money(stake * (r["price"] - 1)), r["p_all_win"], sub)
+
+
+def risk_columns(kind: str, legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str], **kw):
+    """Three parlays, one per risk level, each at a single sportsbook; two alternates under each."""
+    tiers = RISK_TIERS[kind]
+    res = risk_parlays(legs, book_prices, keys, tiers, **kw)
+    cols = st.columns(3, gap="medium")
+    for col, (name, lo, hi) in zip(cols, tiers):
+        with col:
+            rs = res[name]
+            if not rs:
+                st.markdown(ui.empty_card(name, f"Nothing pays {american(lo)} to {american(hi)} at your sportsbooks "
+                                                f"right now. Add another sportsbook or update odds."),
+                            unsafe_allow_html=True)
+                continue
+            top = rs[0]
+            more = [parlay_html(f"Option {i}", r, f"All legs at {book(r['book'])}.") for i, r in enumerate(rs[1:], 2)]
+            st.markdown(parlay_html(name, top, f"Pays {american(lo)} to {american(hi)}. All legs at "
+                                               f"{book(top['book'])}.")
+                        + ui.more_options(f"{len(more)} more {name.lower()} option{'s' if len(more) > 1 else ''}", more),
+                        unsafe_allow_html=True)
+
+
+def hint(text: str):
+    st.markdown(ui.hint(text), unsafe_allow_html=True)
+
+
+def notice(html_text: str):
+    st.markdown(ui.notice(html_text), unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------- page
+
+note = ("Win chances come from the betting market" if len(market) else "Win chances come from our model until game "
+        "odds are loaded") + (", touchdown chances from Kalshi." if len(kalshi) else ".") + \
+       " Payouts use your bet amount and the best price at your sportsbooks."
+st.markdown(ui.header(week, ui.date_range(picks["kickoff"].min(), picks["kickoff"].max()), note),
+            unsafe_allow_html=True)
+tabs = st.tabs(["Matchups", "ML Parlays", "TD Parlays"])
+parlay_books = [b for b in books if b != "kalshi"] or None
+
+with tabs[0]:
+    hint("Tap a game for the spread, quarterbacks and each player's chance to score a touchdown.")
+    days = picks.groupby(picks["kickoff"].dt.date, sort=True)
+    st.markdown("".join(ui.day_list(ui.day_text(gd["kickoff"].iloc[0]), [matchup_row(g) for g in gd.itertuples()])
+                        for _, gd in days), unsafe_allow_html=True)
+
+with tabs[1]:
+    ml_bp = ml_book_prices(lines, parlay_books) if lines else pd.DataFrame()
+    if ml_bp.empty:
+        notice("Game odds aren't loaded yet. Use <b>Update game odds</b> in the sidebar.")
+    else:
+        hint("One parlay for each risk level, all legs at one sportsbook, one team per game. Each is the parlay most "
+             "likely to hit in its payout range. Every parlay pays at least even money.")
+        risk_columns("ML", legs_ml, ml_bp, ["home", "away", "side"], max_legs=6, pool_size=18)
+
+with tabs[2]:
+    td_bp = td_book_prices(props, parlay_books) if props else pd.DataFrame()
+    if td_bp.empty or legs_td.empty:
+        notice("Sportsbook touchdown odds aren't loaded yet. Use <b>Update sportsbook touchdown odds</b> in the "
+               "sidebar. Chances to score come from Kalshi; the parlays need your sportsbooks' prices.")
+    else:
+        hint("One parlay for each risk level, all legs at one sportsbook, one player per game. Each is the parlay "
+             "most likely to hit in its payout range. Players priced over +700 are left out.")
+        risk_columns("TD", legs_td, td_bp, ["home", "away", "player"], max_legs=4, pool_size=16,
+                     max_leg_price=8.0)
+
+st.write("")
+with st.expander("How to read this page"):
+    st.markdown("""
+- **Win chance** is the betting market's price with the sportsbook's cut removed, from the sharpest book available.
+  It moves within minutes of quarterback and injury news. Our model is a second opinion; when it disagrees by 8 or
+  more points, the game says **Model differs** and explains the gap when you open it.
+- **Touchdown chance** is Kalshi's price, the midpoint of what buyers and sellers will pay. In a test on 144 games
+  from 2026 it was more accurate than our model, and its average price matched how often players scored (19.0%
+  vs 19.1%). When Kalshi has no clear price, the sportsbooks' price is used with their cut removed.
+- **Wins** is your profit at the best odds among your sportsbooks. Parlays use one sportsbook for every leg, the
+  one that pays the most for that parlay. **Chance all hit** multiplies each leg's chance.
+- **Risk levels**: Safer parlays pay less but hit more often; Long Shot parlays pay the most and hit the least.
+- **Good value** means the payout is bigger than the true chance justifies. Most parlays are **costly** because the
+  sportsbook takes a cut on every leg.
+- Sports betting is legal only in some states, usually from age 21. Bet only what you can afford to lose. This is
+  not financial advice. Free, confidential help: 1-800-GAMBLER.
+""")

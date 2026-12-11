@@ -1,0 +1,274 @@
+"""Look and feel for the app: styles and the HTML for each piece (no Streamlit calls here, so the
+same pieces render in scripts/ui_preview.py for checking the design).
+
+Design: warm paper. Cream page, soft off-white panels, near-black serif type (Gelasio), one copper
+accent for the selected tab and the win-chance tracks. Small spaced capitals for dates and labels.
+Each week is a list of games grouped by day; clicking a game opens its details and touchdown chances.
+"""
+from __future__ import annotations
+
+import html
+from datetime import datetime
+
+FONTS = "https://fonts.googleapis.com/css2?family=Gelasio:wght@400;500;600;700&display=swap"
+
+CSS = f"""
+<style>
+@import url('{FONTS}');
+:root {{
+  --bg: #EDE7E1; --card: #F8F4F0; --chip: #EFE7DF; --box: #ECE1D6; --rule: #E6DED6; --edge: #D9D0C7;
+  --ink: #1A1512; --muted: #50463F; --soft: #7C7068; --track: #CDC6BF;
+  --copper: #A3471A; --copper-ink: #8F360C; --copper-tint: #F3E3D6;
+  --good: #4D6A43; --good-tint: #E2E8D8; --bad: #8E2F23; --bad-tint: #F2DCD6;
+  --text: 'Gelasio', Georgia, 'Times New Roman', serif;
+  --shadow: 0 0 0 1px rgba(110, 80, 50, .06), 0 1px 3px rgba(110, 80, 50, .07);
+}}
+.stApp {{ background: var(--bg); color: var(--ink); font-variant-numeric: lining-nums; }}
+.stApp, .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea, .stApp button,
+.stApp h1, .stApp h2, .stApp h3, [data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"],
+[data-baseweb="tab"] p, [data-baseweb="select"] div, [data-baseweb="tag"] span {{ font-family: var(--text); }}
+.block-container {{ max-width: 1160px; padding-top: 2.6rem; padding-bottom: 4rem; }}
+[data-testid="stSidebar"] {{ border-right: 1px solid var(--rule); }}
+[data-baseweb="tab"] p {{ font-size: 17px; font-weight: 400; color: var(--ink); }}
+[data-baseweb="tab"][aria-selected="true"] p {{ color: var(--copper-ink); }}
+[data-baseweb="tab-highlight"] {{ background-color: var(--copper); }}
+[data-baseweb="tab-border"] {{ background-color: var(--edge); }}
+[data-testid="stExpander"] details {{ border: 0; border-radius: 14px; background: var(--card); box-shadow: var(--shadow); }}
+
+.caps {{ text-transform: uppercase; letter-spacing: .14em; }}
+
+/* header */
+.wk-head {{ display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 40px; flex-wrap: wrap;
+  margin: 0 0 8px; }}
+.wk-title {{ font-weight: 500; font-size: 60px; line-height: 1; letter-spacing: -.03em; margin: 0; }}
+.wk-dates {{ font-size: 12.5px; color: var(--muted); margin: 10px 0 0; }}
+.wk-note {{ max-width: 44ch; font-size: 13.5px; line-height: 1.55; color: var(--soft); margin: 0; text-align: right; }}
+.wk-hint {{ font-size: 14px; line-height: 1.55; color: var(--muted); margin: 6px 0 14px; max-width: 72ch; }}
+
+/* a day of games */
+.day {{ font-size: 14px; font-weight: 600; margin: 28px 0 10px 2px; }}
+.list {{ background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 0 16px; }}
+.gm + .gm {{ border-top: 1px solid var(--rule); }}
+.gm summary {{ display: block; list-style: none; cursor: pointer; }}
+.gm summary::-webkit-details-marker {{ display: none; }}
+.gm summary:focus-visible {{ outline: 2px solid var(--copper); outline-offset: 2px; border-radius: 8px; }}
+.row {{ display: grid; align-items: center; gap: 16px; padding: 11px 0;
+  grid-template-columns: 82px minmax(0, 1fr) 46px minmax(100px, 160px) 46px minmax(0, 1fr) 136px 12px;
+  grid-template-areas: "time away apct track hpct home proj chev"; }}
+.c-time {{ grid-area: time; }}
+.chip {{ display: inline-block; background: var(--chip); border-radius: 8px; padding: 6px 10px; font-size: 13.5px;
+  white-space: nowrap; }}
+.c-time em {{ display: block; font-style: normal; font-size: 11.5px; color: var(--copper-ink); margin: 5px 0 0 2px; }}
+.c-away {{ grid-area: away; }} .c-home {{ grid-area: home; }}
+.c-apct {{ grid-area: apct; }} .c-hpct {{ grid-area: hpct; }} .c-track {{ grid-area: track; }}
+.name {{ font-size: 16.5px; font-weight: 700; line-height: 1.25; }}
+.line {{ font-size: 12.5px; color: var(--muted); margin-top: 3px; }}
+.line b {{ color: var(--ink); font-weight: 400; }}
+.pct {{ font-size: 19px; text-align: center; font-variant-numeric: lining-nums tabular-nums; }}
+.track {{ position: relative; height: 3px; border-radius: 2px; background: var(--track); }}
+.track i {{ position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px;
+  background: linear-gradient(90deg, #BC7444, var(--copper)); }}
+.track u {{ position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+  background: #FDFBF9; border: 2px solid var(--copper); }}
+.c-proj {{ grid-area: proj; background: var(--box); border-radius: 8px; padding: 7px 10px; text-align: center; }}
+.c-proj span {{ display: block; font-size: 9.5px; color: var(--muted); }}
+.c-proj b {{ display: block; font-size: 13.5px; font-weight: 700; margin-top: 2px; white-space: nowrap; }}
+.c-chev {{ grid-area: chev; justify-self: end; width: 7px; height: 7px; margin-top: -4px; transform: rotate(45deg);
+  border-right: 1.5px solid var(--soft); border-bottom: 1.5px solid var(--soft); transition: transform .15s; }}
+.gm[open] .c-chev {{ transform: rotate(225deg); margin-top: 4px; }}
+
+/* inside an open game */
+.more {{ padding: 2px 0 18px 98px; }}
+.facts {{ display: flex; flex-wrap: wrap; gap: 6px 28px; font-size: 13.5px; color: var(--muted); margin: 0 0 12px; }}
+.facts b {{ color: var(--ink); font-weight: 700; }}
+.flag {{ font-size: 13.5px; line-height: 1.55; color: var(--copper-ink); background: var(--copper-tint);
+  border-left: 3px solid var(--copper); border-radius: 4px; padding: 8px 12px; margin: 0 0 14px; max-width: 80ch; }}
+.tds {{ display: grid; grid-template-columns: 1fr 1fr; gap: 4px 40px; }}
+.td-team {{ font-size: 12.5px; font-weight: 600; padding: 4px 0 7px; border-bottom: 1px solid var(--edge); }}
+.td {{ display: grid; grid-template-columns: minmax(0, 1fr) 64px 40px; gap: 12px; align-items: center; padding: 7px 0; }}
+.td + .td {{ border-top: 1px solid var(--rule); }}
+.td .name {{ font-size: 14.5px; }}
+.td .line {{ font-size: 12px; }}
+.td-bar {{ height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }}
+.td-bar b {{ display: block; height: 100%; background: linear-gradient(90deg, #BC7444, var(--copper)); }}
+.td-pct {{ font-size: 15.5px; text-align: right; font-variant-numeric: lining-nums tabular-nums; }}
+.empty {{ font-size: 13.5px; color: var(--muted); margin: 4px 0; }}
+
+/* parlays */
+.pc {{ background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 16px 18px 14px; margin-bottom: 12px; }}
+.pc-head {{ display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }}
+.pc-title {{ font-size: 21px; font-weight: 500; letter-spacing: -.01em; }}
+.pc-sub {{ font-size: 13px; line-height: 1.5; color: var(--muted); margin: 3px 0 10px; }}
+.pc-legs {{ list-style: none; padding: 0; margin: 0; }}
+.pc-legs li {{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; padding: 9px 0;
+  border-top: 1px solid var(--rule); }}
+.pc-legs .name {{ font-size: 15px; }}
+.pc-legs .odds {{ font-size: 14.5px; text-align: right; font-variant-numeric: lining-nums tabular-nums; }}
+.pc-legs small {{ grid-column: 1 / -1; font-size: 12.5px; color: var(--muted); }}
+.pc-pay {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; background: var(--box); border-radius: 8px;
+  padding: 9px 12px; margin-top: 4px; }}
+.pc-pay span {{ display: block; font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .14em; }}
+.pc-pay b {{ display: block; font-size: 19px; font-weight: 700; margin-top: 2px; font-variant-numeric: lining-nums tabular-nums; }}
+.badge {{ font-size: 12px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }}
+.badge.good {{ background: var(--good-tint); color: var(--good); }}
+.badge.fair {{ background: var(--chip); color: var(--muted); }}
+.badge.costly {{ background: var(--bad-tint); color: var(--bad); }}
+.opts summary {{ display: flex; align-items: center; gap: 10px; list-style: none; cursor: pointer; font-size: 14px;
+  color: var(--muted); padding: 2px 2px 12px; }}
+.opts summary::-webkit-details-marker {{ display: none; }}
+.opts summary::after {{ content: ""; width: 6px; height: 6px; margin-top: -4px; transform: rotate(45deg);
+  border-right: 1.5px solid var(--soft); border-bottom: 1.5px solid var(--soft); }}
+.opts[open] summary::after {{ transform: rotate(225deg); margin-top: 3px; }}
+.opts summary:focus-visible {{ outline: 2px solid var(--copper); outline-offset: 2px; border-radius: 6px; }}
+.notice {{ background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 16px 18px;
+  font-size: 15px; line-height: 1.55; margin: 14px 0; max-width: 72ch; }}
+.notice b {{ font-weight: 700; }}
+
+.side-meta {{ font-size: 13.5px; color: var(--muted); line-height: 1.7; margin: 4px 0 8px; }}
+.side-meta b {{ color: var(--ink); font-weight: 600; }}
+
+@media (prefers-reduced-motion: reduce) {{ .c-chev {{ transition: none; }} }}
+@media (max-width: 760px) {{
+  .wk-title {{ font-size: 46px; }}
+  .wk-note {{ text-align: left; }}
+  .list {{ padding: 0 14px; }}
+  .row {{ grid-template-columns: minmax(0, 1fr) 46px; gap: 8px 12px; padding: 14px 0;
+    grid-template-areas: "time chev" "away apct" "track track" "home hpct" "proj proj"; }}
+  .pct {{ text-align: right; }}
+  .c-track {{ margin: 4px 0; }}
+  .c-proj {{ display: flex; gap: 8px; align-items: baseline; justify-self: start; }}
+  .c-proj b {{ margin: 0; }}
+  .more {{ padding-left: 0; }}
+  .tds {{ grid-template-columns: 1fr; }}
+  .td {{ grid-template-columns: minmax(0, 1fr) 40px; }}
+  .td-bar {{ display: none; }}
+}}
+</style>
+"""
+
+
+def esc(x) -> str:
+    return html.escape(str(x))
+
+
+def money(x: float) -> str:
+    return f"&#36;{x:,.2f}"          # HTML entity: a bare $ starts a math formula in Streamlit
+
+
+def stake_text(x: float) -> str:
+    """'$10' for whole amounts, '$12.50' otherwise."""
+    return f"&#36;{x:,.0f}" if float(x).is_integer() else money(x)
+
+
+def odds_text(american: str, book: str) -> str:
+    return f"{esc(american.replace('-', '−'))} at {esc(book)}" if american else ""
+
+
+def clock(t: datetime) -> str:
+    return f"{t.hour % 12 or 12}:{t:%M} {'AM' if t.hour < 12 else 'PM'}"
+
+
+def day_text(t: datetime) -> str:
+    return f"{t:%A}, {t:%B} {t.day}"
+
+
+def date_range(first: datetime, last: datetime) -> str:
+    a, b = day_text(first), day_text(last)
+    return a if a == b else f"{a} to {b}"
+
+
+def header(week: int, dates: str, note: str) -> str:
+    return (f"<header class='wk-head'><div><div class='wk-title'>Week {week}</div>"
+            f"<p class='wk-dates caps'>{esc(dates)}</p></div><p class='wk-note'>{esc(note)}</p></header>")
+
+
+def hint(text: str) -> str:
+    return f"<p class='wk-hint'>{esc(text)}</p>"
+
+
+def notice(html_text: str) -> str:
+    """A calm boxed message; html_text may contain <b>."""
+    return f"<div class='notice'>{html_text}</div>"
+
+
+def track(p_away: float, label: str = "") -> str:
+    """Win-chance track: away on the left, home on the right; copper fills the away side up to a
+    pebble where the chances split."""
+    w = min(max(p_away, 0), 1) * 100
+    return (f"<div class='track' role='img' aria-label='{esc(label)}'><i style='width:{w:.0f}%'></i>"
+            f"<u style='left:{w:.0f}%'></u></div>")
+
+
+def team_line(odds: str, pay: str) -> str:
+    """'+172 at DraftKings, $10 wins $17.20' (either part may be empty)."""
+    text = ", ".join(x for x in (odds, pay) if x)
+    return f"<div class='line'>{text}</div>" if text else ""
+
+
+def matchup_row(*, kickoff: datetime, away_name: str, home_name: str, p_away: float, p_home: float,
+                away_odds: str = "", home_odds: str = "", away_pay: str = "", home_pay: str = "",
+                projected: str = "", spread: str = "", total: str = "", qbs: str = "", flag: str = "",
+                tds: str = "") -> str:
+    """One game as a list row; clicking it opens the line, quarterbacks, any model note and the
+    touchdown chances (tds: HTML from td_columns)."""
+    def tm(cls, name, odds, pay):
+        return f"<div class='{cls}'><div class='name'>{esc(name)}</div>{team_line(odds, pay)}</div>"
+
+    def pct(cls, p):
+        return f"<div class='{cls} pct'>{p:.0%}</div>"
+    tag = "<em>Model differs</em>" if flag else ""
+    row = (f"<div class='row'><div class='c-time'><span class='chip'>{esc(clock(kickoff))}</span>{tag}</div>"
+           f"{tm('c-away', away_name, away_odds, away_pay)}{pct('c-apct', p_away)}"
+           f"<div class='c-track'>{track(p_away, f'{away_name} {p_away:.0%}, {home_name} {p_home:.0%}')}</div>"
+           f"{pct('c-hpct', p_home)}{tm('c-home', home_name, home_odds, home_pay)}"
+           f"<div class='c-proj'><span class='caps'>Projected</span><b>{esc(projected)}</b></div><div class='c-chev'></div></div>")
+    facts = [(k, v) for k, v in (("Spread", spread), ("Total", total), ("Starting quarterbacks", qbs)) if v]
+    more = ("<div class='facts'>" + "".join(f"<span>{k} <b>{esc(v)}</b></span>" for k, v in facts) + "</div>"
+            if facts else "")
+    more += f"<p class='flag'>{esc(flag)}</p>" if flag else ""
+    more += tds
+    return f"<details class='gm'><summary>{row}</summary><div class='more'>{more}</div></details>"
+
+
+def day_list(day: str, rows: list[str]) -> str:
+    return f"<div class='day caps'>{esc(day)}</div><div class='list'>{''.join(rows)}</div>"
+
+
+def td_rows(team_name: str, rows: list[dict]) -> str:
+    """One team's touchdown chances. rows: dicts with player, p (0-1), odds (text), pay (html)."""
+    head = f"<div class='td-team caps'>{esc(team_name)}</div>"
+    if not rows:
+        return head + "<p class='empty'>No touchdown prices for this team yet.</p>"
+    return head + "".join(
+        f"<div class='td'><div><div class='name'>{esc(r['player'])}</div>{team_line(r['odds'], r['pay'])}</div>"
+        f"<div class='td-bar'><b style='width:{min(r['p'], 1) * 100:.0f}%'></b></div>"
+        f"<div class='td-pct'>{r['p']:.0%}</div></div>" for r in rows)
+
+
+def td_columns(blocks: list[str], empty: str = "") -> str:
+    """Side-by-side team blocks from td_rows (stacked on phones)."""
+    if not blocks:
+        return f"<p class='empty'>{esc(empty)}</p>" if empty else ""
+    return "<div class='tds'>" + "".join(f"<div>{b}</div>" for b in blocks) + "</div>"
+
+
+def parlay_card(title: str, badge: tuple[str, str], legs: list[dict], pays: str, wins_label: str,
+                wins: str, chance: float, sub: str = "") -> str:
+    """legs: dicts with label, p (0-1), odds (text)."""
+    items = "".join(f"<li><span class='name'>{esc(l['label'])}</span><span class='odds'>{l['odds']}</span>"
+                    f"<small>{l['p']:.0%} chance</small></li>" for l in legs)
+    return (f"<article class='pc'><div class='pc-head'><span class='pc-title'>{esc(title)}</span>"
+            f"<span class='badge {badge[0]}'>{esc(badge[1])}</span></div>"
+            + (f"<p class='pc-sub'>{esc(sub)}</p>" if sub else "") + f"<ul class='pc-legs'>{items}</ul>"
+            f"<div class='pc-pay'><div><span>Pays</span><b>{esc(pays)}</b></div>"
+            f"<div><span>{wins_label}</span><b>{wins}</b></div>"
+            f"<div><span>Chance all hit</span><b>{chance:.0%}</b></div></div></article>")
+
+
+def more_options(label: str, cards: list[str]) -> str:
+    return f"<details class='opts'><summary>{esc(label)}</summary>{''.join(cards)}</details>" if cards else ""
+
+
+def empty_card(title: str, text: str) -> str:
+    return (f"<article class='pc'><div class='pc-head'><span class='pc-title'>{esc(title)}</span></div>"
+            f"<p class='pc-sub' style='margin:6px 0 0'>{esc(text)}</p></article>")

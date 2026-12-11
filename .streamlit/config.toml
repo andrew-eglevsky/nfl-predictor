@@ -1,0 +1,11 @@
+# Look of the app (colors match nflpred/ui.py). The Gelasio font loads from Google Fonts in nflpred/ui.py.
+[theme]
+base = "light"
+primaryColor = "#A3471A"
+backgroundColor = "#EDE7E1"
+secondaryBackgroundColor = "#F6F1EC"
+textColor = "#1A1512"
+font = "serif"
+
+[client]
+toolbarMode = "minimal"
