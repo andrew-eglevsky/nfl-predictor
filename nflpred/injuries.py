@@ -129,15 +129,23 @@ def sleeper_players(max_age_hours: float = 12.0, path: Path | None = None) -> pd
     return df
 
 
-def long_term_out(sleeper: pd.DataFrame | None, roster: pd.DataFrame | None = None) -> set[str]:
-    """Players on injured reserve, PUP or suspended (Sleeper), or off the active roster (nflverse)."""
+def long_term_out(sleeper: pd.DataFrame | None, roster: pd.DataFrame | None = None,
+                  roster_statuses: set[str] = ROSTER_INACTIVE) -> set[str]:
+    """Players on injured reserve, PUP or suspended (Sleeper; matched by name and team when
+    Sleeper has no NFL id for them), or off the active roster (nflverse roster status)."""
+    from .td_model import norm_name
     ids: set[str] = set()
     if sleeper is not None and len(sleeper):
         s = sleeper[sleeper["injury_status"].isin(LONG_TERM) | sleeper["status"].isin(LONG_TERM_STATUS)]
-        ids |= {x for x in s["gsis_id"].astype(str) if x.startswith("00-")}
+        has = s["gsis_id"].astype(str).str.startswith("00-")
+        ids |= set(s.loc[has, "gsis_id"].astype(str))
+        if roster is not None and len(roster) and (~has).any():
+            key = dict(zip(zip(roster["full_name"].map(norm_name), roster["team"].map(franchise)),
+                           roster["player_id"].astype(str)))
+            ids |= {key[k] for k in zip(s.loc[~has, "full_name"].map(norm_name), s.loc[~has, "team_fr"]) if k in key}
     if roster is not None and len(roster) and "status" in roster:
         st = roster["status"].astype(str).str.strip().str.upper()
-        ids |= set(roster.loc[st.isin(ROSTER_INACTIVE), "player_id"].astype(str))
+        ids |= set(roster.loc[st.isin(roster_statuses), "player_id"].astype(str))
     return ids
 
 

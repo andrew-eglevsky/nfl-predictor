@@ -230,7 +230,7 @@ with st.sidebar:
     st.markdown(f"<div class='side-meta'>Injury report: <b>{stamp(inj_path if inj_path.exists() else None)}</b><br>"
                 f"Injured reserve and depth charts: <b>{stamp(sl_path if sl_path.exists() and len(sleeper) else None)}</b><br>"
                 f"Ruled out this week: <b>{len(out_ids(inj))}</b><br>"
-                f"On injured reserve, PUP or suspended: <b>{len(long_term_out(sleeper))}</b></div>",
+                f"On injured reserve, PUP or suspended: <b>{len(long_term_out(sleeper, roster, {'RES'}))}</b></div>",
                 unsafe_allow_html=True)
     st.caption("Both refresh on their own every few hours. Players ruled Out or Doubtful, or on injured "
                "reserve, are left out of the touchdown model; a ruled-out starting quarterback is replaced "
