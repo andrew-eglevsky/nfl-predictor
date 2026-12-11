@@ -157,12 +157,13 @@ def esc(x) -> str:
 
 
 def money(x: float) -> str:
-    return f"&#36;{x:,.2f}"          # HTML entity: a bare $ starts a math formula in Streamlit
+    """An amount in units: '1.52u'."""
+    return f"{x:,.2f}u"
 
 
 def stake_text(x: float) -> str:
-    """'$10' for whole amounts, '$12.50' otherwise."""
-    return f"&#36;{x:,.0f}" if float(x).is_integer() else money(x)
+    """'1u' for whole units, '1.5u' otherwise."""
+    return f"{x:,.0f}u" if float(x).is_integer() else f"{x:,.2f}".rstrip("0").rstrip(".") + "u"
 
 
 def odds_text(american: str, book: str) -> str:
@@ -205,7 +206,7 @@ def track(p_away: float, label: str = "") -> str:
 
 
 def team_line(odds: str, pay: str) -> str:
-    """'+172 at DraftKings, $10 wins $17.20' (either part may be empty)."""
+    """'+172 at DraftKings, 1u wins 1.72u' (either part may be empty)."""
     text = ", ".join(x for x in (odds, pay) if x)
     return f"<div class='line'>{text}</div>" if text else ""
 
@@ -280,13 +281,13 @@ def td_columns(blocks: list[str], empty: str = "") -> str:
     return "<div class='tds'>" + "".join(f"<div>{b}</div>" for b in blocks) + "</div>"
 
 
-def parlay_card(title: str, badge: tuple[str, str], legs: list[dict], pays: str, wins_label: str,
+def parlay_card(title: str, badge: tuple[str, str] | None, legs: list[dict], pays: str, wins_label: str,
                 wins: str, chance: float, sub: str = "") -> str:
-    """legs: dicts with label, p (0-1), odds (text)."""
+    """legs: dicts with label, p (0-1), odds (text). badge: (css class, text) or None for no badge."""
     items = "".join(f"<li><span class='name'>{esc(l['label'])}</span><span class='odds'>{l['odds']}</span>"
                     f"<small>{l['p']:.0%} chance</small></li>" for l in legs)
     return (f"<article class='pc'><div class='pc-head'><span class='pc-title'>{esc(title)}</span>"
-            f"<span class='badge {badge[0]}'>{esc(badge[1])}</span></div>"
+            + (f"<span class='badge {badge[0]}'>{esc(badge[1])}</span>" if badge else "") + "</div>"
             + (f"<p class='pc-sub'>{esc(sub)}</p>" if sub else "") + f"<ul class='pc-legs'>{items}</ul>"
             f"<div class='pc-pay'><div><span>Pays</span><b>{esc(pays)}</b></div>"
             f"<div><span>{wins_label}</span><b>{wins}</b></div>"

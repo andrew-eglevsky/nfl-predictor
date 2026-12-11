@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from nflpred import config, ui  # noqa: E402
 
-STAKE = 10
+STAKE = 1
 NAMES = {"DAL": "Dallas Cowboys", "PHI": "Philadelphia Eagles", "ATL": "Atlanta Falcons", "NO": "New Orleans Saints",
          "BUF": "Buffalo Bills", "NE": "New England Patriots", "KC": "Kansas City Chiefs", "LV": "Las Vegas Raiders",
          "DET": "Detroit Lions", "CHI": "Chicago Bears", "GB": "Green Bay Packers", "MIN": "Minnesota Vikings",
@@ -90,8 +90,8 @@ def page(tab: int, body: str) -> str:
     tabs = "".join(f"<span class='{'on' if i == tab else ''}'>{t}</span>"
                    for i, t in enumerate(["Matchups", "ML Parlays", "TD Parlays"]))
     head = ui.header(15, ui.date_range(SLATE[0][0], SLATE[-1][0]),
-                     "Win chances come from the betting market, touchdown chances from Kalshi. Payouts use your bet "
-                     "amount and the best price at your sportsbooks.")
+                     "Win chances and scores come from your model, touchdown chances from your touchdown model. "
+                     "Payouts are in units (your bet size) at the best price at your sportsbooks.")
     return (f"<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
             f"<title>NFL Week preview</title>{ui.CSS}{PREVIEW_CSS}</head><body class='stApp' style='margin:0'>"
             f"<div class='block-container' style='margin:0 auto;padding:40px 28px 56px'>{head}"
@@ -140,7 +140,7 @@ def tiers(legs: list[dict], ranges, max_legs: int, intro: str) -> str:
     cols = []
     for name, lo, hi in ranges:
         best = sorted([x for x in combos if lo <= x[1] < hi], key=lambda x: (-x[2], -x[1]))[:3]
-        cards = [ui.parlay_card(name if j == 0 else f"Option {j + 1}", badge(p * d - 1),
+        cards = [ui.parlay_card(name if j == 0 else f"Option {j + 1}", None,
                                 [{"label": l["label"], "p": l["p"], "odds": l["odds"].replace("-", "−")} for l in c],
                                 us(d), f"{ui.stake_text(STAKE)} wins", ui.money(STAKE * (d - 1)), p,
                                 f"Pays {us(lo)} to {us(hi)}. All legs at DraftKings." if j == 0 else "All legs at DraftKings.")

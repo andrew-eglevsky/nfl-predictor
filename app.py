@@ -32,7 +32,7 @@ from nflpred.odds import fetch_odds
 from nflpred.props import fetch_event_props, fetch_events, save_snapshot
 from nflpred.scores import realistic_scores, team_score_pmf
 from nflpred.suggest import (RISK_TIERS, SOURCES, TEAM_NAME, american, apply_td_model, market_view, ml_book_prices, ml_legs, ml_prices,
-                             risk_parlays, td_book_prices, td_table, value_badge)
+                             risk_parlays, td_book_prices, td_table)
 from nflpred.injuries import long_term_out, out_ids, qb_changes, refresh_now, sleeper_players, week_status
 from nflpred.teams import franchise
 from nflpred.weekly import elo_params, next_week, weekly_picks
@@ -165,7 +165,8 @@ kalshi = read_csv(str(kalshi_path), kalshi_path.stat().st_mtime) if kalshi_path 
 
 with st.sidebar:
     st.header("Settings")
-    stake = st.number_input("Bet amount ($)", min_value=1.0, max_value=10_000.0, value=10.0, step=5.0)
+    stake = st.number_input("Bet size (units)", min_value=0.1, max_value=100.0, value=1.0, step=0.5,
+                            help="A unit is whatever you usually bet. Payouts are shown in units.")
     seen = sorted({b["key"] for ev in lines + props for b in ev.get("bookmakers", [])} |
                   ({"kalshi"} if len(kalshi) else set()))
     choices = seen or ["draftkings", "fanduel", "betmgm", "williamhill_us", "espnbet"]
@@ -398,7 +399,7 @@ def parlay_html(title: str, r: dict, sub: str) -> str:
     legs = [{"label": l["label"] + (f" ({l['tag']})" if isinstance(l.get("tag"), str) and l.get("tag") else ""),
              "p": l["p_win"], "odds": american(l["price"]).replace("-", "−")}
             for l in r["legs_df"].to_dict("records")]
-    return ui.parlay_card(title, value_badge(r["ev"]), legs, american(r["price"]).replace("-", "−"),
+    return ui.parlay_card(title, None, legs, american(r["price"]).replace("-", "−"),
                           f"{ui.stake_text(stake)} wins", money(stake * (r["price"] - 1)), r["p_all_win"], sub)
 
 
@@ -439,7 +440,7 @@ note = {"model": "Win chances and scores come from your model (your stats, no be
                   "Win chances come from your model until game odds are loaded"}[source] + \
        (", touchdown chances from your touchdown model." if source != "market" and not td_note else
         ", touchdown chances from Kalshi." if len(kalshi) else ".") + \
-       " Payouts use your bet amount and the best price at your sportsbooks."
+       " Payouts are in units (your bet size) at the best price at your sportsbooks."
 st.markdown(ui.header(week, ui.date_range(picks["kickoff"].min(), picks["kickoff"].max()), note),
             unsafe_allow_html=True)
 if td_note:
@@ -491,11 +492,10 @@ with st.expander("How to read this page"):
   reserve, are left out of the touchdown chances and their touches go to teammates at the same position. If a
   starting quarterback is ruled out, the game is re-run with his backup. Inactives come about 90 minutes before
   kickoff; players marked Questionable are the ones to check.
-- **Wins** is your profit at the best odds among your sportsbooks. Parlays use one sportsbook for every leg, the
+- **Wins** is your profit in units (1u = your usual bet) at the best odds among your sportsbooks. Parlays use one sportsbook for every leg, the
   one that pays the most for that parlay. **Chance all hit** multiplies each leg's chance.
 - **Risk levels**: Safer parlays pay less but hit more often; Long Shot parlays pay the most and hit the least.
-- **Good value** means the payout is bigger than the chance justifies. Most parlays are **costly** because the
-  sportsbook takes a cut on every leg, so over many weeks parlays lose money more often than not.
+- Sportsbooks take a cut on every leg, so over many weeks parlays lose more often than not.
 - Sports betting is legal only in some states, usually from age 21. Bet only what you can afford to lose. This is
   not financial advice. Free, confidential help: 1-800-GAMBLER.
 """)
