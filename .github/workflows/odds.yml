@@ -1,0 +1,56 @@
+# Saves odds to snapshots/ a few times a week so the site has prices after every restart.
+# Needs the repo secret ODDS_API_KEY (Settings > Secrets and variables > Actions > New repository secret).
+# About 240 of the free plan's 500 monthly credits: game odds (6 credits) Tue/Thu/Sat/Sun,
+# touchdown odds (~1 credit per game) Thu and Sun. Kalshi prices are free. Times are UTC (9-10:30 AM Eastern).
+name: Save odds
+
+on:
+  schedule:
+    - cron: "0 14 * * 2"     # Tuesday: lines for the new week
+    - cron: "0 15 * * 4"     # Thursday morning, before Thursday Night Football
+    - cron: "0 15 * * 6"     # Saturday morning, after Friday's final injury report
+    - cron: "30 15 * * 0"    # Sunday morning, before the 1 PM games
+  workflow_dispatch:
+    inputs:
+      td_odds:
+        description: "Also save touchdown odds (about 1 credit per game)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: save-odds
+  cancel-in-progress: false
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy
+      - name: Fetch odds
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          FLAGS="--game-odds --kalshi"
+          DOW=$(date -u +%u)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            [ "${{ inputs.td_odds }}" = "true" ] && FLAGS="$FLAGS --td-odds"
+          elif [ "$DOW" = "4" ] || [ "$DOW" = "7" ]; then
+            FLAGS="$FLAGS --td-odds"
+          fi
+          python scripts/snapshot_odds.py $FLAGS
+      - name: Commit snapshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add snapshots
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git commit -m "Save odds $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase && git push

@@ -26,6 +26,14 @@ the profit boost it needs to be worth it. The ML Parlays tab adds a Wong teaser 
 +2.5 teased 6 points: 77% of legs hit 2010-2026, +10.5% at -120) and a bonus-bet / boost converter that sizes a
 hedge at a second sportsbook so you keep the same amount whichever team wins.
 
+**Track record** (`nflpred/track.py`, `assets/track_record.csv`, rebuilt with `scripts/track_record.py`):
+each parlay card shows how its risk level did from 2010 on (one a week, 1u, closing moneylines, each season
+predicted from earlier seasons only), and the bottom of ML Parlays has the season-by-season table. Without a boost
+the site's parlays lost about 3% (Your model + Vegas line, now the default) to 7% (your model alone); with a 30%
+boost on one 3+ leg Best value parlay a week, Safer made +2.7u a season (13 of 17 seasons up), Balanced +6.0u (12
+of 17) and Long Shot +8.6u (11 of 17, worst season -20u), all ahead of the +1.5u / +2.8u / +3.4u the odds
+predicted. Entering a boost switches the parlay tabs to Best value.
+
 **Who's playing** (`nflpred/injuries.py`): each game shows this week's official injury report
 (Out, Doubtful, Questionable; "Missed practice" before game statuses come out). Players ruled
 Out or Doubtful, or on injured reserve/PUP/suspended (Sleeper's free player list and the
@@ -38,7 +46,11 @@ recent other starter still on its active roster), the same way it handles any st
 **Share it with friends:** push this folder to a GitHub repo, then deploy it free at
 share.streamlit.io and add `ODDS_API_KEY` and `ADMIN_PASSWORD` under the app's Secrets.
 Odds are fetched only when someone with the password presses Refresh, and every visitor sees
-that saved copy, so credits don't grow with visitors. The free plan (500 credits) covers about
+that saved copy, so credits don't grow with visitors. That copy is lost whenever the server restarts, so a
+scheduled GitHub job (`.github/workflows/odds.yml`, `scripts/snapshot_odds.py`) also saves odds to `snapshots/`
+on Tuesday, Thursday, Saturday and Sunday mornings (touchdown odds Thursday and Sunday; about 240 credits a month)
+and the app loads the newest copy on startup. To turn it on, add `ODDS_API_KEY` under the GitHub repo's
+Settings > Secrets and variables > Actions; to run it now, open Actions > Save odds > Run workflow. The free plan (500 credits) covers about
 two line refreshes and one props refresh a week; refreshing several times a day needs a paid
 plan. Check The Odds API's terms before showing their data on a public site.
 

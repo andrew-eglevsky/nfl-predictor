@@ -129,6 +129,18 @@ CSS = f"""
 .section-h {{ font-size: 19px; font-weight: 600; margin: 34px 0 4px; }}
 .cols {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }}
 .cols1 {{ max-width: 520px; }}
+.rec {{ margin-top: 8px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }}
+.tr-wrap {{ overflow-x: auto; background: var(--card); border-radius: 14px; box-shadow: var(--shadow);
+  padding: 4px 14px 8px; max-width: 900px; margin-bottom: 18px; }}
+.tr {{ width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: lining-nums tabular-nums; }}
+.tr th {{ text-align: right; font-weight: 600; font-size: 12px; line-height: 1.3; color: var(--muted);
+  padding: 12px 8px 8px; border-bottom: 1px solid var(--rule); vertical-align: bottom; }}
+.tr td {{ text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap; }}
+.tr th:first-child, .tr td:first-child {{ text-align: left; }}
+.tr td.pos {{ color: var(--good); }}
+.tr td.neg {{ color: var(--bad); }}
+.tr tfoot td {{ font-weight: 700; border-bottom: 0; padding-top: 9px; }}
+.tr tfoot tr + tr td {{ font-weight: 400; color: var(--muted); padding-top: 2px; }}
 @media (max-width: 760px) {{ .cols {{ grid-template-columns: 1fr; }} }}
 .badge.good {{ background: var(--good-tint); color: var(--good); }}
 .badge.fair {{ background: var(--chip); color: var(--muted); }}
@@ -313,6 +325,25 @@ def boost_line(text: str, good_text: str = "", good: bool = True) -> str:
     """Line at the foot of a parlay card: what boost it needs and what yours does."""
     tail = f" <b class='{'yes' if good else 'no'}'>{esc(good_text)}</b>" if good_text else ""
     return f"<div class='boost'>{esc(text)}{tail}</div>"
+
+
+def record_line(text: str) -> str:
+    """Small line under a parlay card: how this risk level did in the backtest."""
+    return f"<div class='rec'>{esc(text)}</div>"
+
+
+def track_table(df, cols: list[tuple[str, str]], seasons: int) -> str:
+    """Season-by-season units won (+) or lost (-). cols: (column, heading)."""
+    def cell(v: float) -> str:
+        cls = "pos" if v > 0.05 else "neg" if v < -0.05 else ""
+        return f"<td class='{cls}'>{v:+.1f}</td>".replace("-", "−") if abs(v) >= 0.05 else "<td>0.0</td>"
+    head = "<tr><th>Season</th>" + "".join(f"<th>{esc(h)}</th>" for _, h in cols) + "</tr>"
+    body = "".join("<tr><td>" + str(int(r["season"])) + "</td>" + "".join(cell(float(r[c])) for c, _ in cols) + "</tr>"
+                   for _, r in df.iterrows())
+    avg = "<tr><td>Per season</td>" + "".join(cell(float(df[c].sum()) / seasons) for c, _ in cols) + "</tr>"
+    up = "<tr><td>Seasons up</td>" + "".join(f"<td>{int((df[c] > 0).sum())} of {len(df)}</td>" for c, _ in cols) + "</tr>"
+    return (f"<div class='tr-wrap'><table class='tr'><thead>{head}</thead><tbody>{body}</tbody>"
+            f"<tfoot>{avg}{up}</tfoot></table></div>")
 
 
 def value_rows(title: str, rows: list[dict], empty: str) -> str:

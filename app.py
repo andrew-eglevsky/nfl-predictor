@@ -5,9 +5,9 @@ parlay at one sportsbook, never paying less than even money).
     pip install -r requirements-app.txt
     streamlit run app.py
 
-Chances to win come from the live betting market (no-vig price from the sharpest book), which
-moves within minutes of quarterback and injury news. The project's model is shown as a second
-opinion and flagged when it disagrees by 8+ points (usually news the model hasn't caught).
+Chances to win come from your model blended with the Vegas line by default (the most accurate in
+tests); your model alone and the betting market are the other two choices in the sidebar. Odds come
+from the sidebar buttons or from snapshots/ (saved by the scheduled GitHub job, kept across restarts).
 
 Optional settings (.streamlit/secrets.toml or environment variables):
     ODDS_API_KEY   = "..."   # The Odds API key (free plan: 500 credits/month)
@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from nflpred import config, edges, ui
+from nflpred import config, edges, track, ui
 from nflpred.data import load_games
 from nflpred.kalshi import live_td
 from nflpred.odds import fetch_odds
@@ -39,7 +39,9 @@ from nflpred.teams import franchise
 from nflpred.weekly import elo_params, next_week, weekly_picks
 
 st.set_page_config(page_title="NFL Week", page_icon="🏈", layout="wide")
-SNAP_DIR = config.DATA_DIR / "odds"
+SNAP_DIR = config.DATA_DIR / "odds"                    # odds fetched with the sidebar buttons (lost on restart)
+SHARED_DIR = config.ROOT / "snapshots"                  # odds saved by the scheduled GitHub job (kept in the repo)
+STAMP_RE = re.compile(r"_(\d{8})_(\d{4})\.")
 BOOK_NAMES = {"draftkings": "DraftKings", "fanduel": "FanDuel", "betmgm": "BetMGM", "williamhill_us": "Caesars",
               "espnbet": "ESPN BET", "betrivers": "BetRivers", "fanatics": "Fanatics", "ballybet": "Bally Bet",
               "hardrockbet": "Hard Rock", "betonlineag": "BetOnline", "bovada": "Bovada", "pinnacle": "Pinnacle",
@@ -67,15 +69,25 @@ def secret(name: str):
     return os.environ.get(name)
 
 
+def saved_at(p: Path) -> datetime:
+    """When a snapshot was taken: from its name (UTC) for the shared ones, whose file times are checkout
+    times, else the file's own time."""
+    m = STAMP_RE.search(p.name)
+    if p.parent == SHARED_DIR and m:
+        return datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M").replace(tzinfo=ZoneInfo("UTC"))
+    return datetime.fromtimestamp(p.stat().st_mtime, ZoneInfo("UTC"))
+
+
 def latest(pattern: str) -> Path | None:
-    files = sorted(SNAP_DIR.glob(pattern), key=lambda p: p.stat().st_mtime) if SNAP_DIR.exists() else []
-    return files[-1] if files else None
+    """Newest snapshot matching pattern (plain or .gz) from the sidebar buttons or the scheduled job."""
+    files = [f for d in (SNAP_DIR, SHARED_DIR) if d.exists() for pat in (pattern, pattern + ".gz") for f in d.glob(pat)]
+    return max(files, key=saved_at) if files else None
 
 
 def stamp(p: Path | None) -> str:
     if not p:
         return "Not loaded yet"
-    t = datetime.fromtimestamp(p.stat().st_mtime, ZoneInfo("America/New_York"))     # the server runs on UTC
+    t = saved_at(p).astimezone(ZoneInfo("America/New_York"))     # the server runs on UTC
     return f"{t:%a}, {t:%b} {t.day} at {ui.clock(t)} ET"
 
 
@@ -147,6 +159,9 @@ def get_injuries(season: int, week: int) -> pd.DataFrame:
 
 @st.cache_data(show_spinner=False)
 def read_json(path: str, mtime: float):
+    if path.endswith(".gz"):
+        import gzip
+        return json.loads(gzip.decompress(Path(path).read_bytes()).decode())
     return json.loads(Path(path).read_text())
 
 
@@ -179,9 +194,10 @@ with st.sidebar:
     choices = seen or ["draftkings", "fanduel", "betmgm", "williamhill_us", "espnbet"]
     default = [b for b in ("draftkings", "fanduel") if b in choices] or choices[:2]
     books = st.multiselect("Your sportsbooks", choices, default=default, format_func=book)
-    source = st.radio("Win chances from", list(SOURCES), format_func=SOURCES.get, index=0,
-                      help="Your model: your stats only, no betting lines. Your model + Vegas line: the blend that "
-                           "tested most accurate. Vegas: the betting market's own chances (needs game odds loaded).")
+    source = st.radio("Win chances from", list(SOURCES), format_func=SOURCES.get, index=list(SOURCES).index("blend"),
+                      help="Your model + Vegas line (default): your stats blended with the betting line; it tested most "
+                           "accurate and its parlays lost the least. Your model: your stats only, no betting lines. "
+                           "Vegas: the betting market's own chances (needs game odds loaded).")
     st.subheader("Prices")
     st.markdown(f"<div class='side-meta'>Game odds: <b>{stamp(lines_path)}</b><br>"
                 f"Touchdown odds: <b>{stamp(props_path)}</b><br>"
@@ -219,7 +235,7 @@ games = get_games()
 nw = next_week(games)
 if nw is None:
     st.markdown(ui.header(0, "", "") .replace("Week 0", "NFL"), unsafe_allow_html=True)
-    notice("No upcoming games in the schedule yet.")
+    st.markdown(ui.notice("No upcoming games in the schedule yet."), unsafe_allow_html=True)
     st.stop()
 season, week = nw
 # who's playing: this week's official injury report, injured reserve and depth charts
@@ -407,13 +423,31 @@ def matchup_row(g) -> str:
                           facts=facts, flag_tag=tag, injuries=rep_html, status=status)
 
 
-def parlay_html(title: str, r: dict, sub: str) -> str:
+def parlay_html(title: str, r: dict, sub: str, record: str = "") -> str:
     legs = [{"label": l["label"] + (f" ({l['tag']})" if isinstance(l.get("tag"), str) and l.get("tag") else ""),
              "p": l["p_win"], "odds": american(l["price"]).replace("-", "−")}
             for l in r["legs_df"].to_dict("records")]
     return ui.parlay_card(title, None, legs, american(r["price"]).replace("-", "−"),
                           f"{ui.stake_text(stake)} wins", money(stake * (r["price"] - 1)), r["p_all_win"], sub,
-                          foot=boost_foot(r))
+                          foot=boost_foot(r) + (ui.record_line(record) if record else ""))
+
+
+def signed(x: float, digits: int = 1) -> str:
+    return f"{x:+.{digits}f}".replace("-", "−")
+
+
+def record_text(kind: str, tier: str, mode: str) -> str:
+    """How this risk level did in the 2010-2026 test, for the mode on screen (moneyline parlays only)."""
+    if kind != "ML":
+        return ""
+    span = f"{track.FIRST}–{track.LAST}"
+    if mode == "value":
+        per, up, exp, worst = track.BOOST30[tier]
+        return (f"Tested {span} with a 30% boost, one a week: {signed(per)}u a season, up in {up} of "
+                f"{track.SEASONS} seasons; the odds predicted about {signed(exp)}u. Worst season {signed(worst, 0)}u.")
+    per, up = track.NO_BOOST[source][tier]
+    result = "about break-even" if abs(per) < 0.05 else f"{signed(per)}u a season"
+    return f"Tested {span}, one a week, no boost: {result}, up in {up} of {track.SEASONS} seasons."
 
 
 def boost_foot(r: dict) -> str:
@@ -460,7 +494,7 @@ def risk_columns(kind: str, legs: pd.DataFrame, book_prices: pd.DataFrame, keys:
             top = rs[0]
             more = [parlay_html(f"Option {i}", r, f"All legs at {book(r['book'])}.") for i, r in enumerate(rs[1:], 2)]
             st.markdown(parlay_html(name, top, f"Pays {american(lo)} to {american(hi)}. All legs at "
-                                               f"{book(top['book'])}.")
+                                               f"{book(top['book'])}.", record_text(kind, name, mode))
                         + ui.more_options(f"{len(more)} more {name.lower()} option{'s' if len(more) > 1 else ''}", more),
                         unsafe_allow_html=True)
 
@@ -528,8 +562,13 @@ def teaser_block():
     legs = edges.wong_legs(lines)
     legs = legs[legs["game"].isin(open_games)] if len(legs) else legs
     st.markdown("<div class='section-h'>Teaser of the week</div>", unsafe_allow_html=True)
-    hint("Underdogs of +1.5 to +2.5 moved up 6 points, two teams per teaser. From 2010 to 2026 legs like these hit "
-         "77% of the time (79% in games with a total under 49), and two-team teasers at −120 returned +10.5%.")
+    hint("A teaser moves each team's point spread 6 points in your favor and pays less: at −120 you bet 1.2u to "
+         "win 1u, and both teams must cover. The site only suggests underdogs of +1.5 to +2.5, because moving them "
+         "to +7.5 to +8.5 crosses 3 and 7, the two most common NFL margins. From 2010 to 2026 legs like these "
+         f"covered 77% of the time (79% in games with a total under 49); two-team teasers at −120 returned "
+         f"+{track.TEASER[2]:.1%}, about {signed(track.TEASER[0])}u a season, up in {track.TEASER[1]} of "
+         f"{track.SEASONS} seasons. It's the one edge here that needs no boost, but only at about −120: check the "
+         "price first. A tie on a leg refunds the teaser.")
     if len(legs) < 2:
         notice("No Wong teaser this week yet: it needs two underdogs of +1.5 to +2.5. Lines move through the week, "
                "so check again after updating game odds.")
@@ -584,6 +623,24 @@ def boost_checker(kind: str, choices: pd.DataFrame):
                 unsafe_allow_html=True)
 
 
+def track_block():
+    """Season-by-season results of the site's moneyline parlays and the teaser in the 2010-2026 test."""
+    st.markdown("<div class='section-h'>Track record</div>", unsafe_allow_html=True)
+    hint(f"Units won or lost each season, {track.FIRST} to {track.LAST}, betting 1u at the closing moneylines, with "
+         "every season predicted using only earlier seasons. \"No boost\" is the site's three parlays a week, one "
+         "per risk level, picked from the source in the sidebar. Each boosted column is one Best value parlay of 3+ "
+         "legs a week with a 30% profit boost; you can boost only one parlay a week, so pick one level. The teaser is "
+         "the teaser of the week. Boosted results ran "
+         f"ahead of what the odds predicted (about {signed(track.BOOST30['Safer'][2])}u, "
+         f"{signed(track.BOOST30['Balanced'][2])}u and {signed(track.BOOST30['Long Shot'][2])}u a season for "
+         f"Safer, Balanced and Long Shot), so expect less. "
+         f"{track.LAST} is a partial season.")
+    t = track.table()
+    cols = [(f"nb_{source}", f"No boost ({SOURCES[source]})"), ("boost_safer", "Safer, boosted"),
+            ("boost_bal", "Balanced, boosted"), ("boost_long", "Long Shot, boosted"), ("teaser", "Teaser")]
+    st.markdown(ui.track_table(t, cols, track.SEASONS), unsafe_allow_html=True)
+
+
 def promo_block():
     st.markdown("<div class='section-h'>Turn a bonus bet or boost into money you keep</div>", unsafe_allow_html=True)
     hint("Bet the promo on one team and cash on the other team at another sportsbook, sized so you get the same "
@@ -620,8 +677,8 @@ with tabs[1]:
     if ml_bp.empty:
         notice("Game odds aren't loaded yet. Use <b>Update game odds</b> in the sidebar.")
     else:
-        mode = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, key="ml_mode",
-                        label_visibility="collapsed")
+        mode = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, index=int(boost > 0),
+                        key=f"ml_mode_{int(boost > 0)}", label_visibility="collapsed")
         if mode == "value":
             hint(VALUE_HINT.format(fair="the sharpest sportsbook's price with its cut removed, Pinnacle first",
                                    when=stamp(lines_path)))
@@ -630,7 +687,11 @@ with tabs[1]:
         else:
             hint("One parlay for each risk level, all legs at one sportsbook, one team per game. Each is the parlay "
                  "most likely to hit in its payout range. Every parlay pays at least even money."
-                 + (" Games that already started are left out." if started else ""))
+                 + (" Games that already started are left out." if started else "")
+                 + f" Without a boost these are for fun: in tests on {track.FIRST}–{track.LAST} games, parlays picked "
+                   f"from {SOURCES[source]} lost about {-track.ROI_ALL[source]:.0%} of what was bet, because "
+                   f"sportsbooks take a cut on every leg. A profit boost is what makes them pay: type yours in the "
+                   f"sidebar and the page switches to Best value.")
         risk_columns("ML", for_mode(legs_ml, mode), ml_bp, ["home", "away", "side"], mode=mode,
                      max_legs=6, pool_size=18)
         teaser_block()
@@ -642,6 +703,7 @@ with tabs[1]:
             fm = fm[fm["game"].isin(open_games)].sort_values("label")
         boost_checker("ML", fm)
         promo_block()
+    track_block()
 
 with tabs[2]:
     td_bp = td_book_prices(props, parlay_books) if props else pd.DataFrame()
@@ -649,10 +711,12 @@ with tabs[2]:
         notice("Sportsbook touchdown odds aren't loaded yet. Use <b>Update sportsbook touchdown odds</b> in the "
                "sidebar. Chances to score come from Kalshi; the parlays need your sportsbooks' prices.")
     else:
-        mode_td = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, key="td_mode",
-                           label_visibility="collapsed")
+        mode_td = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, index=int(boost > 0),
+                           key=f"td_mode_{int(boost > 0)}", label_visibility="collapsed")
         if mode_td == "value":
-            hint(VALUE_HINT.format(fair="Kalshi's price", when=stamp(props_path)))
+            hint(VALUE_HINT.format(fair="Kalshi's price", when=stamp(props_path))
+                 + f" In tests on 2026 prices, touchdown parlays needed about a {track.TD_BOOST_NEEDED:.0%} boost "
+                   f"to pay off.")
             st.markdown(value_singles(edges.td_value(props, kalshi, parlay_books), "Touchdown bets priced above fair"),
                         unsafe_allow_html=True)
         else:
@@ -674,9 +738,9 @@ with tabs[2]:
 st.write("")
 with st.expander("How to read this page"):
     st.markdown("""
-- **Win chance** comes from the source picked under **Win chances from** in the sidebar. *Your model* uses only
-  team and quarterback stats, no betting lines. *Your model + Vegas line* blends your stats with the betting line;
-  it was the most accurate in tests on 2010 to 2026 games. *Vegas* is the betting market's price with the
+- **Win chance** comes from the source picked under **Win chances from** in the sidebar. *Your model + Vegas line*
+  (the default) blends your stats with the betting line; it was the most accurate in tests on 2010 to 2026 games.
+  *Your model* uses only team and quarterback stats, no betting lines. *Vegas* is the betting market's price with the
   sportsbook's cut removed. When your number and Vegas differ by 8 or more points, the game says **Vegas differs**.
 - **Touchdown chance** comes from your touchdown model (each player's recent share of his team's scoring chances
   times the team's projected points), or from Kalshi in Vegas mode.
@@ -695,6 +759,9 @@ with st.expander("How to read this page"):
   and two-team teasers at −120 returned +10.5%.
 - **Bonus bets and boosts**: bet the promo on one team and cash on the other at another sportsbook; the site sizes the
   second bet so you keep the same amount whichever team wins.
+- **Track record** (bottom of ML Parlays): what each kind of bet would have won or lost each season from 2010 on.
+  Without a boost the site's parlays lost about 3%; with a 30% boost every risk level made money over the years,
+  though not every season.
 - Sportsbooks take a cut on every leg, so over many weeks parlays lose more often than not.
 - Sports betting is legal only in some states, usually from age 21. Bet only what you can afford to lose. This is
   not financial advice. Free, confidential help: 1-800-GAMBLER.
