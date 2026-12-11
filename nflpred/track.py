@@ -1,9 +1,12 @@
-"""Track record of the site's parlays, from the 2010-2026 backtest (one parlay a week, 1 unit each, at the
-closing moneylines; each season predicted using only earlier seasons). Rebuilt with scripts/track_record.py.
+"""Track record of what the site suggests, from the 2010-2026 backtest at closing prices (games.csv).
+Rebuilt with scripts/track_record.py.
 
-NO_BOOST[source][risk level] = (units per season, seasons up), the site's "Most likely to hit" parlays.
-BOOST30[risk level] = (units per season, seasons up, units per season the odds predicted, worst season),
-    "Best value" parlays of 3+ legs with a 30% profit boost, fair chances from the Vegas line.
+BOOSTED: one parlay a week from moneyline and spread legs, 3+ legs, 30% profit boost, picked by
+    edges.best_parlays (best expected profit for its risk), 1u each:
+    (units per season, seasons up, units per season the odds predicted, worst season, hit rate,
+     bankroll after 17 seasons at the site's stakes starting from 100u).
+TEASER: the spread parlay (two underdogs of +1.5 to +2.5 teased 6 points at -120):
+    (units per season, seasons up, return per bet).
 """
 from __future__ import annotations
 
@@ -13,14 +16,13 @@ import pandas as pd
 
 PATH = Path(__file__).resolve().parent.parent / "assets" / "track_record.csv"
 FIRST, LAST, SEASONS = 2010, 2026, 17
-NO_BOOST = {"model": {"Balanced": (-1.2, 5), "Long Shot": (-0.9, 7), "Safer": (-2.0, 5)}, "blend": {"Balanced": (-0.4, 8), "Long Shot": (0.0, 6), "Safer": (-1.4, 5)}, "market": {"Balanced": (-1.7, 7), "Long Shot": (1.3, 9), "Safer": (-1.5, 6)}}
-BOOST30 = {"Balanced": (6.0, 12, 2.8, -12.0), "Long Shot": (8.6, 11, 3.4, -20.0), "Safer": (2.7, 13, 1.5, -8.4)}
-ROI_ALL = {"blend": -0.03, "market": -0.031, "model": -0.07}          # every no-boost parlay, by source
-TEASER = (1.6, 13, 0.105)   # units per season, seasons up, return per bet
+BOOSTED = (3.1, 12, 2.1, -6.7, 0.48, 268)
+TEASER = (1.9, 13, 0.127)
+BOTH = (5.0, 13)                             # units per season, seasons up
+NO_BOOST_ROI = -0.03                         # parlays at normal prices (fair chances from the Vegas line)
 TD_BOOST_NEEDED = 0.35                       # TD parlays at modeled 2026 prices needed about this boost to pay off
 
-COLUMNS = {"nb_model": "Your model", "nb_blend": "Your model + Vegas line", "nb_market": "Vegas",
-           "boost_safer": "Safer", "boost_bal": "Balanced", "boost_long": "Long Shot", "teaser": "Spread parlay"}
+COLUMNS = {"boosted": "Boosted parlay", "teaser": "Spread parlay", "both": "Both"}
 
 
 def table() -> pd.DataFrame:

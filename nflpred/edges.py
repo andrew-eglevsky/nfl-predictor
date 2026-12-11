@@ -12,8 +12,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .odds import flatten
-from .suggest import TEAM_NAME, _norm, market_view, td_book_prices
+import itertools
+
+from .margins import mean_from_spread, spread_probs
+from .odds import DEFAULT_SHARP_BOOKS, devig, flatten, two_way
+from .parlay import parlay
+from .suggest import NO_PARLAYS, TEAM_NAME, _norm, market_view, td_book_prices
 
 # Wong teasers: underdogs of +1.5 to +2.5 teased 6 points hit 77.1% from 2010 to 2026 (78.8% when
 # the game total was under 49); two-team teasers at -120 returned +10.5% (scripts/parlay_lab.py).
@@ -245,3 +249,130 @@ def coach_fade(raw: pd.DataFrame, upcoming: pd.DataFrame) -> pd.DataFrame:
                          coach=b if home_side else a, dominant=a if home_side else b, meetings=int(m.sum()),
                          margin=abs(avg)))
     return pd.DataFrame(rows, columns=cols)
+
+
+# --------------------------------------------------------------------------- spreads
+
+def fair_spread(lines: list, model: dict, now_utc=None) -> pd.DataFrame:
+    """Each game's fair expected home margin, from the sharpest book's spread with its cut removed
+    (Pinnacle first, else the median of all books): home, away, mean, fair_source."""
+    cols = ["home", "away", "mean", "fair_source"]
+    f = flatten(lines)
+    if f.empty:
+        return pd.DataFrame(columns=cols)
+    tw = two_way(_upcoming(f[f["market"] == "spreads"], now_utc))
+    if tw.empty:
+        return pd.DataFrame(columns=cols)
+    tw["p_a"] = devig(np.c_[1 / tw["price_a"].to_numpy(float), 1 / tw["price_b"].to_numpy(float)], "power")[:, 0]
+    tw["mu"] = mean_from_spread(tw["p_a"].to_numpy(float), tw["line"].to_numpy(float), model)
+    rows = []
+    for (home, away), g in tw.groupby(["home", "away"]):
+        src = next((b for b in DEFAULT_SHARP_BOOKS if b in set(g["book"])), None)
+        mu = float(g.loc[g["book"] == src, "mu"].iloc[0]) if src else float(g["mu"].median())
+        rows.append(dict(home=home, away=away, mean=mu, fair_source=src or "consensus"))
+    return pd.DataFrame(rows, columns=cols)
+
+
+def spread_value(lines: list, books: list[str] | None, model: dict, min_ev: float = -1.0, half_points: bool = False,
+                 now_utc=None) -> pd.DataFrame:
+    """Every spread at your sportsbooks with its fair chance to cover (p_fair), to push (p_push) and expected
+    value per 1 unit (a push returns the stake), best first. half_points: only lines that can't push."""
+    cols = ["game", "home", "away", "side", "team", "point", "label", "book", "price", "p_fair", "p_push", "ev"]
+    f = flatten(lines)
+    if f.empty:
+        return pd.DataFrame(columns=cols)
+    f = _upcoming(f[(f["market"] == "spreads") & f["point"].notna()], now_utc)
+    f = f[f["book"].isin(books)] if books else f
+    fs = fair_spread(lines, model, now_utc)
+    v = f[["home", "away", "side", "point", "book", "price"]].merge(fs, on=["home", "away"], how="inner")
+    if half_points:
+        v = v[v["point"] % 1 != 0]
+    if v.empty:
+        return pd.DataFrame(columns=cols)
+    # line_home (+ = home favored): the home side's -3.5 is +3.5; the away side's +3.5 is the same game line
+    line_home = np.where(v["side"] == "home", -v["point"], v["point"])
+    win, push, lose = spread_probs(v["mean"].to_numpy(float), line_home, model)
+    v["p_fair"] = np.where(v["side"] == "home", win, lose)
+    v["p_push"] = push
+    v["team"] = np.where(v["side"] == "home", v["home"], v["away"])
+    v["game"] = v["away"] + "@" + v["home"]
+    v["label"] = [f"{TEAM_NAME.get(t, t)} {pt:+g}".replace("-", "−") for t, pt in zip(v["team"], v["point"])]
+    v["ev"] = v["p_fair"] * v["price"] + v["p_push"] - 1
+    v = v.sort_values("ev", ascending=False)
+    return v[v["ev"] >= min_ev][cols].reset_index(drop=True)
+
+
+def game_pool(lines: list, books: list[str] | None, model: dict, games: set | None = None):
+    """One pool of moneyline and spread legs for parlays: (legs, prices).
+    legs: leg, game, kind, label, p_fair, p_win (= p_fair); prices: leg, book, price.
+    Spread legs on whole-number lines are left out: a push would drop a leg and change the payout."""
+    ml = ml_value(lines, books or [], -1.0)
+    sp = spread_value(lines, books, model, half_points=True)
+    ml = ml.assign(kind="ML", leg="ML|" + ml["game"] + "|" + ml["side"])
+    sp = sp.assign(kind="Spread", leg="SP|" + sp["game"] + "|" + sp["side"] + "|" + sp["point"].astype(str))
+    both = pd.concat([ml, sp], ignore_index=True)
+    if games is not None:
+        both = both[both["game"].isin(games)]
+    legs = both.drop_duplicates("leg")[["leg", "game", "kind", "label", "p_fair"]].assign(p_win=lambda x: x["p_fair"])
+    return legs.reset_index(drop=True), both[["leg", "book", "price"]].drop_duplicates(["leg", "book"])
+
+
+# --------------------------------------------------------------------------- the parlay to bet
+
+def best_parlays(legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str], boost: float = 0.0,
+                 min_legs: int = 2, max_legs: int = 6, pool_size: int = 18, per_game: int = 2, n: int = 3,
+                 max_leg_price: float | None = None, max_ev: float = 0.25, min_leg_edge: float = 0.01) -> list[dict]:
+    """The parlays worth betting, best first, each at ONE sportsbook with one leg per game.
+
+    Ranked by expected profit for the risk taken, EV / (boosted price x sd of a hit): the parlay that
+    grows a bankroll fastest when staked by Kelly. Only parlays with positive expected value at FAIR
+    chances (p_fair, with your boost) qualify; without a boost every leg must itself beat its fair price
+    by min_leg_edge.
+    Legs priced far above their chance (EV > max_ev) are treated as stale and skipped.
+    In 2010-2026 tests this picked 3-leg parlays of favorites (scripts/track_record.py)."""
+    extra = [c for c in ("tag", "kind") if c in legs]
+    base = legs.dropna(subset=["p_fair"])[keys + ["game", "label", "p_win", "p_fair"] + extra].drop_duplicates(keys)
+    bp = book_prices[~book_prices["book"].isin(NO_PARLAYS)].merge(base, on=keys, how="inner")
+    if max_leg_price is not None:
+        bp = bp[bp["price"] <= max_leg_price]
+    bp = bp.assign(leg_value=bp["p_fair"] * bp["price"])
+    bp = bp[bp["leg_value"] - 1 <= max_ev]
+    if boost <= 0:
+        bp = bp[bp["leg_value"] > 1 + min_leg_edge]
+    found = {}
+    for bk, g in bp.groupby("book"):
+        pool = (g.sort_values("leg_value", ascending=False).groupby("game").head(per_game)
+                 .head(pool_size).reset_index(drop=True))
+        if len(pool) < max(2, min_legs):
+            continue
+        f, d = pool["p_fair"].to_numpy(float), pool["price"].to_numpy(float)
+        gcode = pd.factorize(pool["game"])[0]
+        for k in range(max(2, min_legs), min(max_legs, len(pool)) + 1):
+            c = np.array(list(itertools.combinations(range(len(pool)), k)), dtype=np.int16).reshape(-1, k)
+            gs = np.sort(gcode[c], axis=1)
+            c = c[(np.diff(gs, axis=1) != 0).all(axis=1)]
+            if not len(c):
+                continue
+            pa, pr = f[c].prod(axis=1), d[c].prod(axis=1)
+            bpr = 1 + (pr - 1) * (1 + boost)
+            ev = pa * bpr - 1
+            ok = ev > 0
+            if not ok.any():
+                continue
+            score = ev[ok] / (bpr[ok] * np.sqrt(pa[ok] * (1 - pa[ok])))
+            for i in np.argsort(-score)[: n * 4]:
+                idx = c[ok][i]
+                key = frozenset(pool["label"].to_numpy()[idx])
+                cur = found.get(key)
+                if cur is None or (score[i], pr[ok][i]) > (cur[0], cur[1]):
+                    found[key] = (float(score[i]), float(pr[ok][i]), bk, idx, pool)
+    out = []
+    for score, price, bk, idx, pool in sorted(found.values(), key=lambda t: (t[0], t[1]), reverse=True)[:n]:
+        chosen = pool.iloc[list(idx)].reset_index(drop=True)
+        r = parlay(chosen.assign(p_push=0.0))
+        pf = float(np.prod(chosen["p_fair"].to_numpy(float)))
+        r.update(legs_df=chosen, book=bk, score=score, p_fair_all=pf, fair_complete=True,
+                 boost_needed=(1 / pf - 1) / (r["price"] - 1) - 1 if pf > 0 and r["price"] > 1 else np.nan,
+                 ev_boosted=pf * (1 + (r["price"] - 1) * (1 + boost)) - 1)
+        out.append(r)
+    return out

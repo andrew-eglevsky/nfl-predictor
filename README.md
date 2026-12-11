@@ -19,29 +19,33 @@ bet amount wins and the chance every leg hits. Set your bet amount and sportsboo
 sidebar. Paste your Odds API key there or put it in `.streamlit/secrets.toml`. The command-line
 tools below are still there for deeper use.
 
-**Making money** (`nflpred/edges.py`, research in `scripts/parlay_lab.py`): the parlay tabs can show
-**Best value** (parlays ranked by expected payout at fair chances: Pinnacle's no-vig moneyline, Kalshi's
-touchdown price, with your profit boost counted; plus single bets priced above fair). Every parlay card shows
-the profit boost it needs to be worth it. The ML Parlays tab adds an spread parlay each week (a Wong teaser at the sportsbook: underdogs +1.5 to
-+2.5 teased 6 points: 77% of legs hit 2010-2026, +10.5% at -120) and a bonus-bet / boost converter that sizes a
-hedge at a second sportsbook so you keep the same amount whichever team wins.
+**Making money** (`nflpred/edges.py`, research in `scripts/parlay_lab.py` and `scripts/track_record.py`): the site
+shows only bets worth making. Tabs: **Matchups | Parlays | TD Parlays**.
 
-**This week's bets** (top of the page, `app.weekly_bets`, `nflpred/edges.py`): the site is built to maximize
-profit, not picks. Every bet with positive expected value (fair chance x payout - 1) is listed, ranked by expected
-profit, with a suggested stake from the sidebar bankroll: a quarter of the Kelly stake (a tenth for experimental
-bets), capped at 3% of bankroll. It covers the spread parlay, the boosted Best value parlay with the best
-return for its risk (when you enter a boost), moneylines and touchdown props priced above Pinnacle's or Kalshi's fair
-chance, and the experimental head-coach fade (when one coach beat the spread by 5+ points a game over 3+ earlier
-meetings, the other side covered 56.3% in 2002-2026; the site assumes 54%). The parlay tabs open on Best value; Most
-likely to hit is labelled for fun.
+* **Parlays**: one pool of moneyline AND spread legs (spread legs on half-point lines only, priced at any line from
+  the sharpest book's spread with `nflpred/margins.py`'s key-number margin model), one leg per game, one sportsbook.
+  `edges.best_parlays` picks the parlay with the best expected profit for its risk, EV / (boosted price x sd of a
+  hit), at fair chances (Pinnacle's no-vig price, power method) with your profit boost counted: the parlay that grows
+  a bankroll fastest with Kelly stakes. No Safer / Balanced / Long Shot levels. Without a boost a parlay shows only
+  when every leg is 1%+ above fair. Also: the **spread parlay** (a Wong teaser at the sportsbook: underdogs +1.5 to
+  +2.5 teased 6 points; 77% of legs hit 2010-2026, +12.7% at -120), moneyline and spread singles priced above fair,
+  a boost checker and a bonus-bet / boost converter.
+* **TD Parlays**: the best touchdown parlay for your boost by the same rule (Kalshi's chances), and touchdown singles
+  priced above Kalshi.
 
-**Track record** (`nflpred/track.py`, `assets/track_record.csv`, rebuilt with `scripts/track_record.py`):
-each parlay card shows how its risk level did from 2010 on (one a week, 1u, closing moneylines, each season
-predicted from earlier seasons only), and the bottom of ML Parlays has the season-by-season table. Without a boost
-the site's parlays lost about 3% (Your model + Vegas line, now the default) to 7% (your model alone); with a 30%
-boost on one 3+ leg Best value parlay a week, Safer made +2.7u a season (13 of 17 seasons up), Balanced +6.0u (12
-of 17) and Long Shot +8.6u (11 of 17, worst season -20u), all ahead of the +1.5u / +2.8u / +3.4u the odds
-predicted. Entering a boost switches the parlay tabs to Best value.
+**This week's bets** (top of the page, `app.weekly_bets`): every bet with positive expected value (fair chance x
+payout - 1), ranked by expected profit, with a suggested stake from the sidebar bankroll: a quarter of the Kelly
+stake (a tenth for experimental bets), capped at 3% of bankroll. It covers the spread parlay, the best boosted
+parlay (when you enter a boost), moneylines, spreads and touchdown props priced 2%+ (5%+ for touchdowns) above fair,
+and the experimental head-coach fade (when one coach beat the spread by 5+ points a game over 3+ earlier meetings,
+the other side covered 56.3% in 2002-2026; the site assumes 54%).
+
+**Track record** (`nflpred/track.py`, `assets/track_record.csv`, rebuilt with `scripts/track_record.py` from the raw
+nflverse games.csv): replaying the picker on every week 2010-2026 at closing prices, one boosted parlay a week (30%,
+3+ legs) made +3.1u a season (the odds predicted +2.1u), up in 12 of 17 seasons, worst season -6.7u, hitting 48%
+(it picked 3 favorites, almost never a spread leg); at the suggested stakes a 100u bankroll grew to 268u. The spread
+parlay made +1.9u a season (13 of 17). Without a boost, parlays at normal prices lost about 3%. A picker that chases
+the highest expected value instead (long shots) did worse once staked by Kelly (100u -> about 110u).
 
 **Who's playing** (`nflpred/injuries.py`): each game shows this week's official injury report
 (Out, Doubtful, Questionable; "Missed practice" before game statuses come out). Players ruled
