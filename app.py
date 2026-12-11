@@ -31,7 +31,7 @@ from nflpred.kalshi import live_td
 from nflpred.odds import fetch_odds
 from nflpred.props import fetch_event_props, fetch_events, save_snapshot
 from nflpred.scores import realistic_scores, team_score_pmf
-from nflpred.suggest import (RISK_TIERS, TEAM_NAME, american, market_view, ml_book_prices, ml_legs, ml_prices,
+from nflpred.suggest import (RISK_TIERS, SOURCES, TEAM_NAME, american, apply_td_model, market_view, ml_book_prices, ml_legs, ml_prices,
                              risk_parlays, td_book_prices, td_table, value_badge)
 from nflpred.weekly import elo_params, next_week, weekly_picks
 
@@ -105,6 +105,25 @@ def get_roster(season: int):
         return None
 
 
+@st.cache_data(ttl=12 * 3600, show_spinner="Running your touchdown model (a few minutes the first time)...")
+def get_td_model(season: int, week: int, own_lines: tuple | None):
+    """Your touchdown model's chance to score for every player in the next games. own_lines:
+    (game_id, home margin, total) from your game model, used in place of the Vegas line."""
+    from nflpred.td_model import load_opportunities, upcoming_probs
+    games = get_games().copy()
+    if own_lines:
+        ol = pd.DataFrame(own_lines, columns=["game_id", "m", "t"]).set_index("game_id")
+        up = games["game_id"].isin(ol.index) & ~games["played"]
+        games.loc[up, "spread_line"] = games.loc[up, "game_id"].map(ol["m"]).values
+        games.loc[up, "total_line"] = games.loc[up, "game_id"].map(ol["t"]).values
+    opps = pd.concat([load_opportunities(range(season - 2, season)),
+                      load_opportunities([season], refresh=True)], ignore_index=True)
+    roster = get_roster(season)
+    if roster is None or not len(roster):
+        return pd.DataFrame()
+    return upcoming_probs(games, opps, roster)
+
+
 @st.cache_data(show_spinner=False)
 def read_json(path: str, mtime: float):
     return json.loads(Path(path).read_text())
@@ -132,6 +151,9 @@ with st.sidebar:
     choices = seen or ["draftkings", "fanduel", "betmgm", "williamhill_us", "espnbet"]
     default = [b for b in ("draftkings", "fanduel") if b in choices] or choices[:2]
     books = st.multiselect("Your sportsbooks", choices, default=default, format_func=book)
+    source = st.radio("Win chances from", list(SOURCES), format_func=SOURCES.get, index=0,
+                      help="Your model: your stats only, no betting lines. Your model + Vegas line: the blend that "
+                           "tested most accurate. Vegas: the betting market's own chances (needs game odds loaded).")
     st.subheader("Prices")
     st.markdown(f"<div class='side-meta'>Game odds: <b>{stamp(lines_path)}</b><br>"
                 f"Touchdown odds: <b>{stamp(props_path)}</b><br>"
@@ -175,8 +197,16 @@ season, week = nw
 picks = get_picks(season, week).sort_values("kickoff").reset_index(drop=True)
 market = market_view(lines) if lines else pd.DataFrame()
 prices = ml_prices(lines, books) if lines else pd.DataFrame(columns=["home", "away", "side", "price", "book"])
-legs_ml = ml_legs(picks, prices, market).assign(kind="ML")
+legs_ml = ml_legs(picks, prices, market, source).assign(kind="ML")
 td = td_table(props, books, get_roster(season), kalshi) if props or len(kalshi) else pd.DataFrame()
+td_note = ""
+if source != "market":
+    try:
+        own = (tuple(zip(picks["game_id"], picks["stats_margin"], picks["stats_total"]))
+               if source == "model" and "stats_total" in picks else None)
+        td = apply_td_model(td, get_td_model(season, week, own), picks)
+    except Exception as e:  # pragma: no cover - data download problems on the server
+        td_note = f"Your touchdown model couldn't run right now ({type(e).__name__}), so market chances are shown."
 legs_td = td.assign(kind="TD") if len(td) else pd.DataFrame()
 if len(market):
     picks = picks.merge(market, on=["home", "away"], how="left")
@@ -200,7 +230,32 @@ def odds(price, bk) -> str:
     return ui.odds_text(american(price), book(bk)) if pd.notna(price) else ""
 
 
+def score_text(home: str, away: str, h: int, a: int) -> str:
+    return f"{home} {h}, {away} {a}" if h >= a else f"{away} {a}, {home} {h}"
+
+
+def line_text(home: str, away: str, margin: float) -> str:
+    m = round(margin * 2) / 2
+    return "Even" if m == 0 else f"{home if m > 0 else away} −{abs(m):g}"
+
+
+def model_view(g):
+    """Your model's own score, line and total (stats only), or None if it isn't available."""
+    if source != "model" or not hasattr(g, "stats_home_pts") or pd.isna(g.stats_home_pts):
+        return None
+    h, a = int(g.stats_home_pts), int(g.stats_away_pts)
+    return score_text(g.home, g.away, h, a), line_text(g.home, g.away, g.stats_margin), f"{g.stats_total:g}"
+
+
+def vegas_line(g) -> str:
+    sp = g.live_spread if pd.notna(g.live_spread) else g.mkt_spread
+    return "" if pd.isna(sp) else line_text(g.home, g.away, sp)
+
+
 def projected(g) -> tuple[str, str, str]:
+    mv = model_view(g)
+    if mv:
+        return mv
     sp = g.live_spread if pd.notna(g.live_spread) else g.mkt_spread
     tot = g.live_total if pd.notna(g.live_total) else g.mkt_total
     if pd.isna(sp) or pd.isna(tot):
@@ -220,10 +275,12 @@ def td_html(team_title: str, df: pd.DataFrame) -> str:
 
 def game_tds(g) -> str:
     if not len(td):
-        return ui.td_columns([], "Touchdown chances show up after you update Kalshi touchdown prices in the sidebar.")
+        return ui.td_columns([], "Touchdown chances show up after you update Kalshi touchdown prices in the sidebar."
+                                 if source == "market" else "Your touchdown model has no players for this week yet.")
     tg = td[td["game"] == f"{g.away}@{g.home}"]
     if not len(tg):
-        return ui.td_columns([], "No touchdown prices for this game yet.")
+        return ui.td_columns([], "No touchdown prices for this game yet." if source == "market"
+                                 else "Your touchdown model has no players for this game yet.")
     blocks = [td_html(team_name(t), tg[tg["team"] == t]) for t in (g.away, g.home)]
     if tg["team"].isna().any():
         blocks.append(td_html("Other players", tg[tg["team"].isna()]))
@@ -240,16 +297,26 @@ def matchup_row(g) -> str:
         vals[side] = (p, odds(price, leg["book"]) if pd.notna(price) else "", wins_html(price))
     score, spread, total = projected(g)
     named = [q for q in (g.away_qb, g.home_qb) if isinstance(q, str) and not re.match(r"^\d{2}-\d+$", q)]
-    flag = ""
-    if pd.notna(g.p_home_mkt) and abs(g.home_win_prob - g.p_home_mkt) >= DISAGREE:
-        flag = (f"Our model has the {last_name(g.home)} at {g.home_win_prob:.0%}, the market {g.p_home_mkt:.0%}. "
-                f"A gap this size usually means quarterback or injury news the model hasn't seen yet, so the "
-                f"market number is shown.")
+    flag, tag = "", "Model differs"
+    p_mine = vals["home"][0]
+    if source == "market":
+        if pd.notna(g.p_home_mkt) and abs(g.home_win_prob - g.p_home_mkt) >= DISAGREE:
+            flag = (f"Your model has the {last_name(g.home)} at {g.home_win_prob:.0%}, the market "
+                    f"{g.p_home_mkt:.0%}. A gap this size usually means quarterback or injury news the model "
+                    f"hasn't seen yet.")
+    elif pd.notna(g.p_home_mkt) and abs(p_mine - g.p_home_mkt) >= DISAGREE:
+        tag = "Vegas differs"
+        flag = (f"Your model has the {last_name(g.home)} at {p_mine:.0%}; Vegas has them at {g.p_home_mkt:.0%}. "
+                f"Check for quarterback or injury news before betting on the difference.")
+    facts = None
+    if source == "model":
+        facts = [("Your line", spread), ("Vegas line", vegas_line(g)), ("Your total", total)]
     return ui.matchup_row(kickoff=g.kickoff, away_name=team_name(g.away), home_name=team_name(g.home),
                           p_away=vals["away"][0], p_home=vals["home"][0], away_odds=vals["away"][1],
                           home_odds=vals["home"][1], away_pay=vals["away"][2], home_pay=vals["home"][2],
                           projected=score, spread=spread, total=total,
-                          qbs=" and ".join(named) if len(named) == 2 else "", flag=flag, tds=game_tds(g))
+                          qbs=" and ".join(named) if len(named) == 2 else "", flag=flag, tds=game_tds(g),
+                          facts=facts, flag_tag=tag)
 
 
 def parlay_html(title: str, r: dict, sub: str) -> str:
@@ -290,11 +357,17 @@ def notice(html_text: str):
 
 # ----------------------------------------------------------------------------- page
 
-note = ("Win chances come from the betting market" if len(market) else "Win chances come from our model until game "
-        "odds are loaded") + (", touchdown chances from Kalshi." if len(kalshi) else ".") + \
+note = {"model": "Win chances and scores come from your model (your stats, no betting lines)",
+        "blend": "Win chances come from your model blended with the Vegas line",
+        "market": "Win chances come from the betting market" if len(market) else
+                  "Win chances come from your model until game odds are loaded"}[source] + \
+       (", touchdown chances from your touchdown model." if source != "market" and not td_note else
+        ", touchdown chances from Kalshi." if len(kalshi) else ".") + \
        " Payouts use your bet amount and the best price at your sportsbooks."
 st.markdown(ui.header(week, ui.date_range(picks["kickoff"].min(), picks["kickoff"].max()), note),
             unsafe_allow_html=True)
+if td_note:
+    notice(td_note)
 tabs = st.tabs(["Matchups", "ML Parlays", "TD Parlays"])
 parlay_books = [b for b in books if b != "kalshi"] or None
 

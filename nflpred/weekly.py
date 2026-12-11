@@ -53,6 +53,8 @@ def weekly_picks(games: pd.DataFrame, season: int, week: int, team_games: pd.Dat
     best = preds["blend_w"]
     eh, ea = expected_scores(best["margin"], best["total"])
     rh, ra = realistic_scores(eh, ea, pmf)
+    st_ = preds["stats_lr"]                     # stats only: no betting-market inputs at all
+    sh, sa = realistic_scores(*expected_scores(st_["margin"], st_["total"]), pmf)
     win_prob = np.maximum(best["p"], 1 - best["p"])
     res = pd.DataFrame({
         "game_id": test["game_id"],
@@ -69,6 +71,9 @@ def weekly_picks(games: pd.DataFrame, season: int, week: int, team_games: pd.Dat
         "exp_score": [f"{y:.1f}-{x:.1f}" for x, y in zip(eh, ea)],
         "mkt_spread": test["spread_line"], "mkt_total": test["total_line"],
         "stats_margin": preds["stats_lr"]["margin"].round(1),
+        "stats_total": preds["stats_lr"]["total"].round(1),
+        "stats_home_win_prob": np.round(preds["stats_lr"]["p"].to_numpy(float), 3),
+        "stats_home_pts": sh, "stats_away_pts": sa,
         "edge": (preds["stats_lr"]["margin"] - test["spread_line"]).round(1),
         "home_qb": test["home_qb_name"].fillna(test["home_qb"]) if "home_qb_name" in test else test["home_qb"],
         "away_qb": test["away_qb_name"].fillna(test["away_qb"]) if "away_qb_name" in test else test["away_qb"],

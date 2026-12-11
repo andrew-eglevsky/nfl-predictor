@@ -70,12 +70,21 @@ def market_view(events: list, sharp_books=DEFAULT_SHARP_BOOKS) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=cols)
 
 
-def ml_legs(picks: pd.DataFrame, prices: pd.DataFrame, market: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Both teams of every game. p_win = live no-vig market chance when odds are loaded (it already
-    reflects QB/injury news), else the model's chance. p_model is kept as a second opinion."""
+SOURCES = {"model": "Your model", "blend": "Your model + Vegas line", "market": "Vegas (betting market)"}
+
+
+def ml_legs(picks: pd.DataFrame, prices: pd.DataFrame, market: pd.DataFrame | None = None,
+            source: str = "market") -> pd.DataFrame:
+    """Both teams of every game. Where p_win comes from:
+    "model"  - your stats model only (no betting lines as inputs)
+    "blend"  - your stats blended with the betting line (the best-tested combination)
+    "market" - live no-vig market chance when odds are loaded, else the blend
+    p_model holds the chosen model number; p_market the market's, when loaded."""
+    col = "stats_home_win_prob" if source == "model" and "stats_home_win_prob" in picks else "home_win_prob"
     rows = []
     for r in picks.itertuples():
-        for side, team, p in (("home", r.home, r.home_win_prob), ("away", r.away, r.away_win_prob)):
+        ph = float(getattr(r, col))
+        for side, team, p in (("home", r.home, ph), ("away", r.away, 1 - ph)):
             rows.append(dict(game=f"{r.away}@{r.home}", home=r.home, away=r.away, side=side, team=team,
                              label=f"{TEAM_NAME.get(team, team)} to win", p_model=float(p)))
     legs = pd.DataFrame(rows).merge(prices, on=["home", "away", "side"], how="left")
@@ -85,7 +94,7 @@ def ml_legs(picks: pd.DataFrame, prices: pd.DataFrame, market: pd.DataFrame | No
         legs = legs.merge(m, on=["home", "away"], how="left")
         legs["p_market"] = np.where(legs["side"] == "home", legs["p_home_mkt"], 1 - legs["p_home_mkt"])
         legs = legs.drop(columns="p_home_mkt")
-    legs["p_win"] = legs["p_market"].fillna(legs["p_model"])
+    legs["p_win"] = legs["p_market"].fillna(legs["p_model"]) if source == "market" else legs["p_model"]
     legs["ev"] = legs["p_win"] * legs["price"] - 1
     return legs
 
@@ -260,6 +269,32 @@ def ml_book_prices(events: list, books: list[str] | None = None) -> pd.DataFrame
     if books:
         f = f[f["book"].isin(books)]
     return f[["home", "away", "side", "book", "price"]].drop_duplicates(["home", "away", "side", "book"])
+
+
+def apply_td_model(td: pd.DataFrame, model: pd.DataFrame, picks: pd.DataFrame, min_p: float = 0.02) -> pd.DataFrame:
+    """Touchdown rows whose chance to score comes from YOUR touchdown model (td_model.upcoming_probs),
+    with the best sportsbook / Kalshi price attached where one exists. Same columns as td_table, plus
+    p_market (the market's chance, for reference). Players the model has no usage for are left out."""
+    cols = ["home", "away", "player", "game", "team", "label", "p_win", "price", "book", "ev", "p_market", "p_source"]
+    if model is None or not len(model):
+        return pd.DataFrame(columns=cols)
+    m = model.merge(picks[["game_id", "home", "away"]], on="game_id", how="inner")
+    m = m[m["p_model"] >= min_p].copy()
+    m["key"] = m["player"].map(_norm)
+    if td is not None and len(td):
+        t = td.assign(key=td["player"].map(_norm))[["home", "away", "key", "player", "price", "book", "p_win"]]
+        t = t.rename(columns={"player": "mkt_player", "p_win": "p_market"}).drop_duplicates(["home", "away", "key"])
+        m = m.merge(t, on=["home", "away", "key"], how="left")
+        m["player"] = m["mkt_player"].fillna(m["player"])     # the sportsbooks' spelling, so parlays find prices
+    else:
+        m["price"] = m["book"] = m["p_market"] = np.nan
+    m["game"] = m["away"] + "@" + m["home"]
+    m["team"] = m["model_team"].where((m["model_team"] == m["home"]) | (m["model_team"] == m["away"]))
+    m["p_win"] = m["p_model"]
+    m["p_source"] = "your model"
+    m["label"] = m["player"] + " to score"
+    m["ev"] = m["p_win"] * m["price"] - 1
+    return m[cols].sort_values(["game", "p_win"], ascending=[True, False]).reset_index(drop=True)
 
 
 def td_book_prices(event_odds: list, books: list[str] | None = None) -> pd.DataFrame:

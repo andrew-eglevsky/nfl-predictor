@@ -208,7 +208,7 @@ def team_line(odds: str, pay: str) -> str:
 def matchup_row(*, kickoff: datetime, away_name: str, home_name: str, p_away: float, p_home: float,
                 away_odds: str = "", home_odds: str = "", away_pay: str = "", home_pay: str = "",
                 projected: str = "", spread: str = "", total: str = "", qbs: str = "", flag: str = "",
-                tds: str = "") -> str:
+                tds: str = "", facts: list[tuple[str, str]] | None = None, flag_tag: str = "Model differs") -> str:
     """One game as a list row; clicking it opens the line, quarterbacks, any model note and the
     touchdown chances (tds: HTML from td_columns)."""
     def tm(cls, name, odds, pay):
@@ -216,13 +216,15 @@ def matchup_row(*, kickoff: datetime, away_name: str, home_name: str, p_away: fl
 
     def pct(cls, p):
         return f"<div class='{cls} pct'>{p:.0%}</div>"
-    tag = "<em>Model differs</em>" if flag else ""
+    tag = f"<em>{esc(flag_tag)}</em>" if flag else ""
     row = (f"<div class='row'><div class='c-time'><span class='chip'>{esc(clock(kickoff))}</span>{tag}</div>"
            f"{tm('c-away', away_name, away_odds, away_pay)}{pct('c-apct', p_away)}"
            f"<div class='c-track'>{track(p_away, f'{away_name} {p_away:.0%}, {home_name} {p_home:.0%}')}</div>"
            f"{pct('c-hpct', p_home)}{tm('c-home', home_name, home_odds, home_pay)}"
            f"<div class='c-proj'><span class='caps'>Projected</span><b>{esc(projected)}</b></div><div class='c-chev'></div></div>")
-    facts = [(k, v) for k, v in (("Spread", spread), ("Total", total), ("Starting quarterbacks", qbs)) if v]
+    if facts is None:
+        facts = [("Spread", spread), ("Total", total)]
+    facts = [(k, v) for k, v in list(facts) + [("Starting quarterbacks", qbs)] if v]
     more = ("<div class='facts'>" + "".join(f"<span>{k} <b>{esc(v)}</b></span>" for k, v in facts) + "</div>"
             if facts else "")
     more += f"<p class='flag'>{esc(flag)}</p>" if flag else ""

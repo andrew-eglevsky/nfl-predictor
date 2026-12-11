@@ -227,5 +227,6 @@ def upcoming_probs(games: pd.DataFrame, opps: pd.DataFrame, roster: pd.DataFrame
     r = r[r["share"].notna()]
     p, lam = m.prob(r["share"], r["implied"])
     return pd.DataFrame({"player": r["full_name"], "player_id": r["player_id"], "model_team": r["team"],
+                         "game_id": r["game_id"],
                          "position": r["position"], "implied_team_pts": r["implied"], "share": r["share"],
                          "lambda": lam, "p_model": p, "calibration_c": m.c, "calibration_gamma": m.gamma}).sort_values("p_model", ascending=False)
