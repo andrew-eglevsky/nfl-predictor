@@ -20,7 +20,7 @@ TEASER = (1.6, 13, 0.105)   # units per season, seasons up, return per bet
 TD_BOOST_NEEDED = 0.35                       # TD parlays at modeled 2026 prices needed about this boost to pay off
 
 COLUMNS = {"nb_model": "Your model", "nb_blend": "Your model + Vegas line", "nb_market": "Vegas",
-           "boost_safer": "Safer", "boost_bal": "Balanced", "boost_long": "Long Shot", "teaser": "Teaser"}
+           "boost_safer": "Safer", "boost_bal": "Balanced", "boost_long": "Long Shot", "teaser": "Underdog +6 parlay"}
 
 
 def table() -> pd.DataFrame:
