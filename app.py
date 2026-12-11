@@ -736,7 +736,7 @@ def track_block():
          "every season predicted using only earlier seasons. \"No boost\" is the site's three parlays a week, one "
          "per risk level, picked from the source in the sidebar. Each boosted column is one Best value parlay of 3+ "
          "legs a week with a 30% profit boost; you can boost only one parlay a week, so pick one level. \"Spread parlay\" is "
-         "one two-team spread parlay a week. Boosted results ran "
+         "one a week: two underdogs, each given 6 extra points. Boosted results ran "
          f"ahead of what the odds predicted (about {signed(track.BOOST30['Safer'][2])}u, "
          f"{signed(track.BOOST30['Balanced'][2])}u and {signed(track.BOOST30['Long Shot'][2])}u a season for "
          f"Safer, Balanced and Long Shot), so expect less. "
