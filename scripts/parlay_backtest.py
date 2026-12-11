@@ -47,7 +47,7 @@ def combos(n: int, k: int) -> np.ndarray:
 
 
 def pick_parlays(legs: pd.DataFrame, tiers, max_legs=6, pool_size=18, per_game=2, n=1, min_legs=2,
-                 objective: str = "likely", pool_by: str = "p_win", max_ev: float = 0.25) -> dict:
+                 objective: str = "likely", pool_by: str = "p_win", max_ev: float = 0.25, boost: float = 0.0) -> dict:
     """Same choice as suggest.risk_parlays for a single sportsbook, vectorized (defaults = the site).
     objective "likely": highest chance all legs hit; "ev": highest expected value (chance x payout).
     legs: game, label, p_win, price. Returns {tier: [rows of the chosen legs, ...]}."""
@@ -72,7 +72,7 @@ def pick_parlays(legs: pd.DataFrame, tiers, max_legs=6, pool_size=18, per_game=2
         for name, lo, hi in tiers:
             m = (price >= lo) & (price < hi)
             if m.any():
-                score = pall[m] if objective == "likely" else pall[m] * price[m]
+                score = pall[m] if objective == "likely" else pall[m] * (1 + (price[m] - 1) * (1 + boost))
                 order = np.lexsort((-price[m], -score))[:n]
                 best[name] += [(score[i], price[m][i], c[m][i]) for i in order]
     for name in best:
