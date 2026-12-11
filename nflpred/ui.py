@@ -129,6 +129,9 @@ CSS = f"""
 .section-h {{ font-size: 19px; font-weight: 600; margin: 34px 0 4px; }}
 .cols {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }}
 .cols1 {{ max-width: 520px; }}
+.bets {{ margin: 10px 0 22px; }}
+.bets .vl-num b {{ color: var(--ink); }}
+.bets-sum {{ font-size: 12.5px; color: var(--soft); margin: 8px 0 6px; }}
 .rec {{ margin-top: 8px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }}
 .tr-wrap {{ overflow-x: auto; background: var(--card); border-radius: 14px; box-shadow: var(--shadow);
   padding: 4px 14px 8px; max-width: 900px; margin-bottom: 18px; }}
@@ -325,6 +328,18 @@ def boost_line(text: str, good_text: str = "", good: bool = True) -> str:
     """Line at the foot of a parlay card: what boost it needs and what yours does."""
     tail = f" <b class='{'yes' if good else 'no'}'>{esc(good_text)}</b>" if good_text else ""
     return f"<div class='boost'>{esc(text)}{tail}</div>"
+
+
+def bets_list(title: str, rows: list[dict], summary: str, empty: str) -> str:
+    """The week's positive-EV bets. rows: label, detail, ev (0-1), units, tier."""
+    head = f"<div class='vl-h'>{esc(title)}</div>"
+    if not rows:
+        return f"<div class='vl bets'>{head}<p class='empty'>{esc(empty)}</p></div>"
+    items = "".join(
+        f"<div class='vl-row'><div><div class='name'>{esc(r['label'])}</div><div class='line'>{esc(r['detail'])}</div></div>"
+        f"<div class='vl-num'><b>{r['units']:g}u</b><span>EV +{r['ev']:.0%} · {esc(r['tier'])}</span></div></div>"
+        for r in rows)
+    return f"<div class='vl bets'>{head}{items}<p class='bets-sum'>{esc(summary)}</p></div>"
 
 
 def record_line(text: str) -> str:

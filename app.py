@@ -97,6 +97,17 @@ def get_games():
     return load_games(path, refresh=path is None)
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def get_coaches():
+    """Raw nflverse schedule with head coaches, results and closing spreads (for the coach fade)."""
+    path = os.environ.get("NFLPRED_GAMES") or str(config.DATA_DIR / "games.csv")
+    try:
+        return pd.read_csv(path, usecols=["season", "week", "game_type", "home_team", "away_team", "home_coach",
+                                          "away_coach", "result", "spread_line"])
+    except Exception:
+        return pd.DataFrame()
+
+
 @st.cache_data(ttl=6 * 3600, show_spinner="Running the model (about a minute the first time)...")
 def get_picks(season: int, week: int, qb_overrides: tuple = ()):
     """qb_overrides: ((team, quarterback id), ...) for teams whose starter is ruled out."""
@@ -183,6 +194,10 @@ with st.sidebar:
     st.header("Settings")
     stake = st.number_input("Bet size (units)", min_value=0.1, max_value=100.0, value=1.0, step=0.5,
                             help="A unit is whatever you usually bet. Payouts are shown in units.")
+    bankroll = st.number_input("Bankroll (units)", min_value=1.0, max_value=100000.0, value=100.0, step=10.0,
+                               help="What you've set aside for betting this season, in units. Suggested stakes are a "
+                                    "quarter of the Kelly amount (a tenth for experimental bets), never more than 3% "
+                                    "of your bankroll on one bet.")
     boost = st.number_input("Profit boost you have (%)", min_value=0, max_value=200, value=0, step=5,
                             help="The profit boost from your sportsbook app, if you have one. Each parlay shows "
                                  "whether it's worth it with your boost; Best value ranks parlays by it.") / 100
@@ -423,13 +438,26 @@ def matchup_row(g) -> str:
                           facts=facts, flag_tag=tag, injuries=rep_html, status=status)
 
 
-def parlay_html(title: str, r: dict, sub: str, record: str = "") -> str:
+def parlay_html(title: str, r: dict, sub: str, record: str = "", mode: str = "likely") -> str:
     legs = [{"label": l["label"] + (f" ({l['tag']})" if isinstance(l.get("tag"), str) and l.get("tag") else ""),
              "p": l["p_win"], "odds": american(l["price"]).replace("-", "−")}
             for l in r["legs_df"].to_dict("records")]
     return ui.parlay_card(title, None, legs, american(r["price"]).replace("-", "−"),
                           f"{ui.stake_text(stake)} wins", money(stake * (r["price"] - 1)), r["p_all_win"], sub,
-                          foot=boost_foot(r) + (ui.record_line(record) if record else ""))
+                          foot=boost_foot(r) + stake_foot(r, mode) + (ui.record_line(record) if record else ""))
+
+
+def stake_foot(r: dict, mode: str) -> str:
+    """Best value cards: expected value and the suggested stake for your bankroll."""
+    if mode != "value":
+        return ""
+    ev = r.get("ev_boosted", np.nan)
+    if not np.isfinite(ev) or ev <= 0 or (boost > 0 and r["legs"] < boost_legs):
+        return ""
+    price = 1 + (r["price"] - 1) * (1 + boost)
+    units = edges.kelly_stake(ev, price, bankroll, "math" if boost > 0 else "price")
+    return ui.boost_line(f"Expected value {signed(ev * 100, 0)}% per bet.",
+                         f"Bet {units:g}u ({edges.TIERS['math' if boost > 0 else 'price'][0].lower()}).")
 
 
 def signed(x: float, digits: int = 1) -> str:
@@ -492,11 +520,77 @@ def risk_columns(kind: str, legs: pd.DataFrame, book_prices: pd.DataFrame, keys:
                 st.markdown(ui.empty_card(name, msg), unsafe_allow_html=True)
                 continue
             top = rs[0]
-            more = [parlay_html(f"Option {i}", r, f"All legs at {book(r['book'])}.") for i, r in enumerate(rs[1:], 2)]
+            more = [parlay_html(f"Option {i}", r, f"All legs at {book(r['book'])}.", mode=mode) for i, r in enumerate(rs[1:], 2)]
             st.markdown(parlay_html(name, top, f"Pays {american(lo)} to {american(hi)}. All legs at "
-                                               f"{book(top['book'])}.", record_text(kind, name, mode))
+                                               f"{book(top['book'])}.", record_text(kind, name, mode), mode)
                         + ui.more_options(f"{len(more)} more {name.lower()} option{'s' if len(more) > 1 else ''}", more),
                         unsafe_allow_html=True)
+
+
+def weekly_bets():
+    """Every bet this week with positive expected value, ranked by expected profit, with suggested stakes."""
+    rows = []
+    def add(label, detail, ev, price, tier):
+        units = edges.kelly_stake(ev, price, bankroll, tier)
+        if units > 0:
+            rows.append(dict(label=label, detail=detail, ev=ev, units=units, tier=edges.TIERS[tier][0],
+                             exp=units * ev))
+    if lines:
+        wl = edges.wong_legs(lines)
+        wl = wl[wl["game"].isin(open_games)] if len(wl) else wl
+        if len(wl) >= 2:
+            two = wl.head(2)
+            add("Teaser: " + " and ".join(two["label"].str.replace(r" \(from .*\)", "", regex=True)),
+                "2 teams, 6 points, at −120 (DraftKings' usual price; check it)",
+                float(np.prod(two["chance"])) * edges.TEASER_PRICE - 1, edges.TEASER_PRICE, "proven")
+        if boost > 0:
+            bp = ml_book_prices(lines, parlay_books)
+            if not bp.empty:
+                res = risk_parlays(for_mode(legs_ml, "value"), bp, ["home", "away", "side"], RISK_TIERS["ML"],
+                                   objective="value", boost=boost, min_legs=boost_legs, max_legs=6, pool_size=18)
+                cands = []
+                for name, rs in res.items():
+                    if rs and rs[0]["ev_boosted"] > 0 and rs[0]["legs"] >= boost_legs:
+                        r = rs[0]
+                        price = 1 + (r["price"] - 1) * (1 + boost)
+                        p = r["p_fair_all"]
+                        cands.append((r["ev_boosted"] / (np.sqrt(p * (1 - p)) * price), name, r, price))
+                if cands:
+                    _, name, r, price = max(cands, key=lambda c: c[0])
+                    add(f"Boosted {name} parlay: " + ", ".join(r["legs_df"]["label"]),
+                        f"{american(r['price']).replace('-', '−')} at {book(r['book'])}, {american(price).replace('-', '−')} with your {boost:.0%} boost "
+                        f"(the best return for its risk of the three)", r["ev_boosted"], price, "math")
+        v = edges.ml_value(lines, parlay_books, min_ev=0.02)
+        for r in v[v["game"].isin(open_games)].drop_duplicates("label").head(3).itertuples():
+            add(r.label, f"{american(r.price).replace('-', '−')} at {book(r.book)}; fair chance {r.p_fair:.0%}", r.ev, r.price, "price")
+        cf = edges.coach_fade(get_coaches(), coach_games())
+        for r in cf[cf["game"].isin(open_games)].itertuples() if len(cf) else []:
+            sp = edges.best_spread(lines, parlay_books, r.home, r.away, r.side)
+            if sp:
+                add(f"{TEAM_NAME.get(r.team, r.team)} {sp['point']:+g}".replace("-", "−"),
+                    f"{american(sp['price']).replace('-', '−')} at {book(sp['book'])}. Coach fade: {r.dominant} beat the spread by "
+                    f"{r.margin:.1f} pts a game in {r.meetings} meetings with {r.coach}; the other side covered 56% "
+                    f"in 2002–2026 tests", edges.COACH_FADE_COVER * sp["price"] - 1, sp["price"], "experimental")
+    if props and len(kalshi):
+        tv = edges.td_value(props, kalshi, parlay_books, min_ev=0.05)
+        for r in tv[tv["game"].isin(open_games)].drop_duplicates("label").head(3).itertuples():
+            add(r.label, f"{american(r.price).replace('-', '−')} at {book(r.book)}; Kalshi chance {r.p_fair:.0%}", r.ev, r.price, "price")
+    rows.sort(key=lambda r: -r["exp"])
+    staked, expected = sum(r["units"] for r in rows), sum(r["exp"] for r in rows)
+    summary = (f"Suggested stakes on a {bankroll:g}u bankroll: {staked:g}u in all, expected profit about "
+               f"{signed(expected, 2)}u. Expected value is per bet; most of these lose on any given week.") if rows else ""
+    empty = ("Nothing worth betting yet: game odds aren't loaded." if not lines else
+             "No bet this week pays more than its fair chance at your sportsbooks. Enter a profit boost if you have "
+             "one, and check again after odds update.")
+    st.markdown(ui.bets_list("This week's bets", rows, summary, empty), unsafe_allow_html=True)
+
+
+def coach_games() -> pd.DataFrame:
+    """This week's games with each side's head coach (from the raw schedule)."""
+    raw = get_coaches()
+    if raw.empty:
+        return raw
+    return raw[(raw["season"] == season) & (raw["week"] == week) & raw["result"].isna()]
 
 
 def hint(text: str):
@@ -505,6 +599,21 @@ def hint(text: str):
 
 def notice(html_text: str):
     st.markdown(ui.notice(html_text), unsafe_allow_html=True)
+
+
+MODES = {"likely": "Most likely to hit (for fun)", "value": "Best value"}
+VALUE_HINT = ("Best value: the parlays with the biggest expected payout at fair chances ({fair}), with your profit "
+              "boost counted. Without a boost every leg must pay more than its fair chance, so some weeks nothing "
+              "qualifies. Prices are from {when}: bet only at the price shown or better.")
+
+
+def for_mode(legs: pd.DataFrame, mode: str) -> pd.DataFrame:
+    """Legs of games you can still bet. In Best value the chances shown are the fair ones the
+    parlays are chosen by (Pinnacle / Kalshi), so legs without a fair chance drop out."""
+    legs = legs[legs["game"].isin(open_games)]
+    if mode == "value":
+        legs = legs.dropna(subset=["p_fair"]).assign(p_win=lambda x: x["p_fair"])
+    return legs
 
 
 # ----------------------------------------------------------------------------- page
@@ -520,29 +629,15 @@ st.markdown(ui.header(week, ui.date_range(picks["kickoff"].min(), picks["kickoff
             unsafe_allow_html=True)
 if td_note:
     notice(td_note)
-tabs = st.tabs(["Matchups", "ML Parlays", "TD Parlays"])
 parlay_books = [b for b in books if b != "kalshi"] or None
+weekly_bets()
+tabs = st.tabs(["Matchups", "ML Parlays", "TD Parlays"])
 
 with tabs[0]:
     hint("Tap a game for the spread, quarterbacks and each player's chance to score a touchdown.")
     days = picks.groupby(picks["kickoff"].dt.date, sort=True)
     st.markdown("".join(ui.day_list(ui.day_text(gd["kickoff"].iloc[0]), [matchup_row(g) for g in gd.itertuples()])
                         for _, gd in days), unsafe_allow_html=True)
-
-MODES = {"likely": "Most likely to hit", "value": "Best value"}
-VALUE_HINT = ("Best value: the parlays with the biggest expected payout at fair chances ({fair}), with your profit "
-              "boost counted. Without a boost every leg must pay more than its fair chance, so some weeks nothing "
-              "qualifies. Prices are from {when}: bet only at the price shown or better.")
-
-
-def for_mode(legs: pd.DataFrame, mode: str) -> pd.DataFrame:
-    """Legs of games you can still bet. In Best value the chances shown are the fair ones the
-    parlays are chosen by (Pinnacle / Kalshi), so legs without a fair chance drop out."""
-    legs = legs[legs["game"].isin(open_games)]
-    if mode == "value":
-        legs = legs.dropna(subset=["p_fair"]).assign(p_win=lambda x: x["p_fair"])
-    return legs
-
 
 def value_singles(v: pd.DataFrame, title: str) -> str:
     """Single bets whose price beats the fair chance (with your boost), best first."""
@@ -677,8 +772,8 @@ with tabs[1]:
     if ml_bp.empty:
         notice("Game odds aren't loaded yet. Use <b>Update game odds</b> in the sidebar.")
     else:
-        mode = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, index=int(boost > 0),
-                        key=f"ml_mode_{int(boost > 0)}", label_visibility="collapsed")
+        mode = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, index=1,
+                        key="ml_mode", label_visibility="collapsed")
         if mode == "value":
             hint(VALUE_HINT.format(fair="the sharpest sportsbook's price with its cut removed, Pinnacle first",
                                    when=stamp(lines_path)))
@@ -691,7 +786,7 @@ with tabs[1]:
                  + f" Without a boost these are for fun: in tests on {track.FIRST}–{track.LAST} games, parlays picked "
                    f"from {SOURCES[source]} lost about {-track.ROI_ALL[source]:.0%} of what was bet, because "
                    f"sportsbooks take a cut on every leg. A profit boost is what makes them pay: type yours in the "
-                   f"sidebar and the page switches to Best value.")
+                   f"sidebar and use Best value.")
         risk_columns("ML", for_mode(legs_ml, mode), ml_bp, ["home", "away", "side"], mode=mode,
                      max_legs=6, pool_size=18)
         teaser_block()
@@ -711,8 +806,8 @@ with tabs[2]:
         notice("Sportsbook touchdown odds aren't loaded yet. Use <b>Update sportsbook touchdown odds</b> in the "
                "sidebar. Chances to score come from Kalshi; the parlays need your sportsbooks' prices.")
     else:
-        mode_td = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, index=int(boost > 0),
-                           key=f"td_mode_{int(boost > 0)}", label_visibility="collapsed")
+        mode_td = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, index=1,
+                           key="td_mode", label_visibility="collapsed")
         if mode_td == "value":
             hint(VALUE_HINT.format(fair="Kalshi's price", when=stamp(props_path))
                  + f" In tests on 2026 prices, touchdown parlays needed about a {track.TD_BOOST_NEEDED:.0%} boost "
@@ -738,6 +833,11 @@ with tabs[2]:
 st.write("")
 with st.expander("How to read this page"):
     st.markdown("""
+- **This week's bets** (top of the page) lists every bet with positive expected value (EV: the fair chance of
+  winning times what it pays, minus 1), ranked by expected profit, with a suggested stake: a quarter of the Kelly
+  amount for your bankroll (a tenth for experimental bets), never more than 3% of it. Tiers say how sure the edge is:
+  *Boost math* (the boost creates it), *Proven, 17 seasons* (the teaser), *Priced above fair* (a price beats
+  Pinnacle's no-vig chance or Kalshi's), *Experimental* (the coach fade: found in 2002–2026 data, not yet proven).
 - **Win chance** comes from the source picked under **Win chances from** in the sidebar. *Your model + Vegas line*
   (the default) blends your stats with the betting line; it was the most accurate in tests on 2010 to 2026 games.
   *Your model* uses only team and quarterback stats, no betting lines. *Vegas* is the betting market's price with the

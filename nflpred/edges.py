@@ -185,3 +185,63 @@ def wong_legs(lines: list, book: str = TEASER_BOOK, now_utc=None) -> pd.DataFram
                                  chance=WONG_RATE_LOW_TOTAL if low else WONG_RATE))
     df = pd.DataFrame(rows, columns=cols)
     return df.sort_values(["chance", "total"], ascending=[False, True]).reset_index(drop=True)
+
+
+# --------------------------------------------------------------------------- sizing and the weekly slate
+
+# Confidence tiers: (label shown, fraction of the Kelly stake to bet). Kelly stake = EV / (decimal odds - 1) of
+# bankroll; a quarter of it allows for errors in the fair chances, a tenth for edges that are still unproven.
+TIERS = {"math": ("Boost math", 0.25), "proven": ("Proven, 17 seasons", 0.25),
+         "price": ("Priced above fair", 0.25), "experimental": ("Experimental", 0.10)}
+MAX_STAKE = 0.03                        # never more than 3% of bankroll on one bet
+COACH_FADE_MEETINGS, COACH_FADE_MARGIN = 3, 5.0
+COACH_FADE_COVER = 0.54                 # backtest 56.3% (2002-2026, found in the same data): shrunk toward 52.4%
+
+
+def kelly_stake(ev: float, price: float, bankroll: float, tier: str = "price") -> float:
+    """Suggested stake in units: the tier's share of the Kelly stake, capped at MAX_STAKE of bankroll."""
+    if not (np.isfinite(ev) and np.isfinite(price)) or ev <= 0 or price <= 1 or bankroll <= 0:
+        return 0.0
+    f = min(TIERS[tier][1] * ev / (price - 1), MAX_STAKE)
+    return max(round(f * bankroll, 1), 0.1)
+
+
+def best_spread(lines: list, books: list[str], home: str, away: str, side: str, now_utc=None) -> dict | None:
+    """Best spread for one side among your sportsbooks: most points, then best price."""
+    f = flatten(lines)
+    if f.empty:
+        return None
+    f = _upcoming(f[(f["market"] == "spreads") & (f["home"] == home) & (f["away"] == away) & (f["side"] == side)], now_utc)
+    f = f[f["book"].isin(books)] if books else f
+    f = f.dropna(subset=["point", "price"])
+    if f.empty:
+        return None
+    r = f.sort_values(["point", "price"], ascending=False).iloc[0]
+    return dict(point=float(r["point"]), price=float(r["price"]), book=r["book"])
+
+
+def coach_fade(raw: pd.DataFrame, upcoming: pd.DataFrame) -> pd.DataFrame:
+    """Head coaches' earlier meetings (2002 on, any teams). When one coach beat the spread by more than
+    COACH_FADE_MARGIN points a game over COACH_FADE_MEETINGS+ meetings, the other coach's side covered 56.3%
+    of the time in 2002-2026 (522 games). upcoming: home_team, away_team, home_coach, away_coach."""
+    cols = ["game", "home", "away", "side", "team", "coach", "dominant", "meetings", "margin"]
+    if raw is None or raw.empty or upcoming is None or upcoming.empty:
+        return pd.DataFrame(columns=cols)
+    p = raw[raw["result"].notna() & raw["spread_line"].notna() & (raw["season"] >= 2002)]
+    ats = p["result"] - p["spread_line"]
+    rows = []
+    for g in upcoming.itertuples():
+        a, b = g.away_coach, g.home_coach
+        m = ((p["home_coach"] == a) & (p["away_coach"] == b)) | ((p["home_coach"] == b) & (p["away_coach"] == a))
+        if m.sum() < COACH_FADE_MEETINGS:
+            continue
+        s = np.where(p.loc[m, "home_coach"] == a, 1.0, -1.0)
+        avg = float(np.mean(ats[m].to_numpy() * s))
+        if abs(avg) <= COACH_FADE_MARGIN:
+            continue
+        home_side = avg > 0                 # the away coach dominated: back the home coach
+        rows.append(dict(game=f"{g.away_team}@{g.home_team}", home=g.home_team, away=g.away_team,
+                         side="home" if home_side else "away", team=g.home_team if home_side else g.away_team,
+                         coach=b if home_side else a, dominant=a if home_side else b, meetings=int(m.sum()),
+                         margin=abs(avg)))
+    return pd.DataFrame(rows, columns=cols)
