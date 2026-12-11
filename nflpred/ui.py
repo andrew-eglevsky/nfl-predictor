@@ -214,7 +214,7 @@ def matchup_row(*, kickoff: datetime, away_name: str, home_name: str, p_away: fl
                 away_odds: str = "", home_odds: str = "", away_pay: str = "", home_pay: str = "",
                 projected: str = "", spread: str = "", total: str = "", qbs: str = "", flag: str = "",
                 tds: str = "", facts: list[tuple[str, str]] | None = None, flag_tag: str = "Model differs",
-                injuries: str = "") -> str:
+                injuries: str = "", status: str = "") -> str:
     """One game as a list row; clicking it opens the line, quarterbacks, any model note and the
     touchdown chances (tds: HTML from td_columns)."""
     def tm(cls, name, odds, pay):
@@ -223,7 +223,7 @@ def matchup_row(*, kickoff: datetime, away_name: str, home_name: str, p_away: fl
     def pct(cls, p):
         return f"<div class='{cls} pct'>{p:.0%}</div>"
     tag = f"<em>{esc(flag_tag)}</em>" if flag else ""
-    row = (f"<div class='row'><div class='c-time'><span class='chip'>{esc(clock(kickoff))}</span>{tag}</div>"
+    row = (f"<div class='row'><div class='c-time'><span class='chip'>{esc(status or clock(kickoff))}</span>{tag}</div>"
            f"{tm('c-away', away_name, away_odds, away_pay)}{pct('c-apct', p_away)}"
            f"<div class='c-track'>{track(p_away, f'{away_name} {p_away:.0%}, {home_name} {p_home:.0%}')}</div>"
            f"{pct('c-hpct', p_home)}{tm('c-home', home_name, home_odds, home_pay)}"

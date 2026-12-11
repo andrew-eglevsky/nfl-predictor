@@ -320,7 +320,8 @@ def risk_parlays(legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str],
     legs: keys + game, label, p_win (true chance). Returns {tier name: [parlay dicts with 'book']}."""
     import itertools
     out = {name: [] for name, _, _ in tiers}
-    base = legs.dropna(subset=["p_win"])[keys + ["game", "label", "p_win"]].drop_duplicates(keys)
+    extra = [c for c in ("tag",) if c in legs]
+    base = legs.dropna(subset=["p_win"])[keys + ["game", "label", "p_win"] + extra].drop_duplicates(keys)
     bp = book_prices[~book_prices["book"].isin(NO_PARLAYS)].merge(base, on=keys, how="inner")
     if max_leg_price is not None:
         bp = bp[bp["price"] <= max_leg_price]

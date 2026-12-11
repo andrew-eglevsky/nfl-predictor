@@ -92,6 +92,13 @@ def week_status(season: int, week: int, report: pd.DataFrame | None = None) -> p
     return out.sort_values(["team_fr", "status"], key=lambda c: c.map(order) if c.name == "status" else c)
 
 
+def refresh_now(season: int, min_age_minutes: float = 15.0) -> None:
+    """Fetch the injury report again now (if the saved copy is older than min_age_minutes) and
+    Sleeper's list if it is over an hour old, for checking right before kickoff."""
+    _fresh(INJ_URL.format(season=season), config.DATA_DIR / f"injuries_{season}.csv", min_age_minutes / 60)
+    _fresh(SLEEPER_URL, config.DATA_DIR / "sleeper_players.json", 1.0)
+
+
 def out_ids(status: pd.DataFrame, include_doubtful: bool = True) -> set[str]:
     keep = ["Out", "Doubtful"] if include_doubtful else ["Out"]
     return set(status.loc[status["status"].isin(keep), "gsis_id"].astype(str))

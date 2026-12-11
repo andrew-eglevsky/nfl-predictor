@@ -33,7 +33,7 @@ from nflpred.props import fetch_event_props, fetch_events, save_snapshot
 from nflpred.scores import realistic_scores, team_score_pmf
 from nflpred.suggest import (RISK_TIERS, SOURCES, TEAM_NAME, american, apply_td_model, market_view, ml_book_prices, ml_legs, ml_prices,
                              risk_parlays, td_book_prices, td_table, value_badge)
-from nflpred.injuries import long_term_out, out_ids, qb_changes, sleeper_players, week_status
+from nflpred.injuries import long_term_out, out_ids, qb_changes, refresh_now, sleeper_players, week_status
 from nflpred.teams import franchise
 from nflpred.weekly import elo_params, next_week, weekly_picks
 
@@ -234,9 +234,18 @@ with st.sidebar:
                 unsafe_allow_html=True)
     st.caption("Both refresh on their own every few hours. Players ruled Out or Doubtful, or on injured "
                "reserve, are left out of the touchdown model; a ruled-out starting quarterback is replaced "
-               "by his backup in the game model.")
+               "by his backup in the game model. Inactives are announced about 90 minutes before kickoff: "
+               "check Questionable players then.")
+    if st.button("Update injury report (free)", use_container_width=True):
+        with st.spinner("Getting the latest injury report..."):
+            refresh_now(season)
+            get_injuries.clear()
+            get_sleeper.clear()
+        st.rerun()
 picks = get_picks(season, week, tuple(sorted((t, c["new_id"]) for t, c in qb_swaps.items())))
 picks = picks.sort_values("kickoff").reset_index(drop=True)
+now_et = pd.Timestamp.now(tz="America/New_York").tz_localize(None)     # schedule times are Eastern
+started = {f"{r.away}@{r.home}" for r in picks.itertuples() if r.kickoff <= now_et}
 market = market_view(lines) if lines else pd.DataFrame()
 prices = ml_prices(lines, books) if lines else pd.DataFrame(columns=["home", "away", "side", "price", "book"])
 legs_ml = ml_legs(picks, prices, market, source).assign(kind="ML")
@@ -341,6 +350,10 @@ def matchup_row(g) -> str:
         price = leg["price"] if leg is not None else np.nan
         vals[side] = (p, odds(price, leg["book"]) if pd.notna(price) else "", wins_html(price))
     score, spread, total = projected(g)
+    status = ""
+    if g.kickoff <= now_et:                       # can't bet it any more: no odds or payouts
+        status = "Played" if now_et - g.kickoff > pd.Timedelta(hours=4, minutes=30) else "Under way"
+        vals = {s: (v[0], "", "") for s, v in vals.items()}
     swaps = [qb_swaps[franchise(t)] for t in (g.away, g.home) if franchise(t) in qb_swaps]
     named = [qb_swaps[franchise(t)]["new_name"] if franchise(t) in qb_swaps else q
              for t, q in ((g.away, g.away_qb), (g.home, g.home_qb))]
@@ -378,11 +391,12 @@ def matchup_row(g) -> str:
                           home_odds=vals["home"][1], away_pay=vals["away"][2], home_pay=vals["home"][2],
                           projected=score, spread=spread, total=total,
                           qbs=" and ".join(named) if len(named) == 2 else "", flag=flag, tds=game_tds(g),
-                          facts=facts, flag_tag=tag, injuries=rep_html)
+                          facts=facts, flag_tag=tag, injuries=rep_html, status=status)
 
 
 def parlay_html(title: str, r: dict, sub: str) -> str:
-    legs = [{"label": l["label"], "p": l["p_win"], "odds": american(l["price"]).replace("-", "−")}
+    legs = [{"label": l["label"] + (f" ({l['tag']})" if isinstance(l.get("tag"), str) and l.get("tag") else ""),
+             "p": l["p_win"], "odds": american(l["price"]).replace("-", "−")}
             for l in r["legs_df"].to_dict("records")]
     return ui.parlay_card(title, value_badge(r["ev"]), legs, american(r["price"]).replace("-", "−"),
                           f"{ui.stake_text(stake)} wins", money(stake * (r["price"] - 1)), r["p_all_win"], sub)
@@ -445,8 +459,10 @@ with tabs[1]:
         notice("Game odds aren't loaded yet. Use <b>Update game odds</b> in the sidebar.")
     else:
         hint("One parlay for each risk level, all legs at one sportsbook, one team per game. Each is the parlay most "
-             "likely to hit in its payout range. Every parlay pays at least even money.")
-        risk_columns("ML", legs_ml, ml_bp, ["home", "away", "side"], max_legs=6, pool_size=18)
+             "likely to hit in its payout range. Every parlay pays at least even money."
+             + (" Games that already started are left out." if started else ""))
+        risk_columns("ML", legs_ml[~legs_ml["game"].isin(started)], ml_bp, ["home", "away", "side"],
+                     max_legs=6, pool_size=18)
 
 with tabs[2]:
     td_bp = td_book_prices(props, parlay_books) if props else pd.DataFrame()
@@ -455,24 +471,31 @@ with tabs[2]:
                "sidebar. Chances to score come from Kalshi; the parlays need your sportsbooks' prices.")
     else:
         hint("One parlay for each risk level, all legs at one sportsbook, one player per game. Each is the parlay "
-             "most likely to hit in its payout range. Players priced over +700 are left out.")
-        risk_columns("TD", legs_td, td_bp, ["home", "away", "player"], max_legs=4, pool_size=16,
-                     max_leg_price=8.0)
+             "most likely to hit in its payout range. Players priced over +700 are left out."
+             + (" Games that already started are left out." if started else "")
+             + " If a player in your parlay doesn't play, DraftKings and FanDuel void that leg and pay the rest "
+               "at lower odds.")
+        risk_columns("TD", legs_td[~legs_td["game"].isin(started)], td_bp, ["home", "away", "player"],
+                     max_legs=4, pool_size=16, max_leg_price=8.0)
 
 st.write("")
 with st.expander("How to read this page"):
     st.markdown("""
-- **Win chance** is the betting market's price with the sportsbook's cut removed, from the sharpest book available.
-  It moves within minutes of quarterback and injury news. Our model is a second opinion; when it disagrees by 8 or
-  more points, the game says **Model differs** and explains the gap when you open it.
-- **Touchdown chance** is Kalshi's price, the midpoint of what buyers and sellers will pay. In a test on 144 games
-  from 2026 it was more accurate than our model, and its average price matched how often players scored (19.0%
-  vs 19.1%). When Kalshi has no clear price, the sportsbooks' price is used with their cut removed.
+- **Win chance** comes from the source picked under **Win chances from** in the sidebar. *Your model* uses only
+  team and quarterback stats, no betting lines. *Your model + Vegas line* blends your stats with the betting line;
+  it was the most accurate in tests on 2010 to 2026 games. *Vegas* is the betting market's price with the
+  sportsbook's cut removed. When your number and Vegas differ by 8 or more points, the game says **Vegas differs**.
+- **Touchdown chance** comes from your touchdown model (each player's recent share of his team's scoring chances
+  times the team's projected points), or from Kalshi in Vegas mode.
+- **Who's playing**: each game lists this week's injury report. Players ruled Out or Doubtful, or on injured
+  reserve, are left out of the touchdown chances and their touches go to teammates at the same position. If a
+  starting quarterback is ruled out, the game is re-run with his backup. Inactives come about 90 minutes before
+  kickoff; players marked Questionable are the ones to check.
 - **Wins** is your profit at the best odds among your sportsbooks. Parlays use one sportsbook for every leg, the
   one that pays the most for that parlay. **Chance all hit** multiplies each leg's chance.
 - **Risk levels**: Safer parlays pay less but hit more often; Long Shot parlays pay the most and hit the least.
-- **Good value** means the payout is bigger than the true chance justifies. Most parlays are **costly** because the
-  sportsbook takes a cut on every leg.
+- **Good value** means the payout is bigger than the chance justifies. Most parlays are **costly** because the
+  sportsbook takes a cut on every leg, so over many weeks parlays lose money more often than not.
 - Sports betting is legal only in some states, usually from age 21. Bet only what you can afford to lose. This is
   not financial advice. Free, confidential help: 1-800-GAMBLER.
 """)
