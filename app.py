@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from nflpred import config, ui
+from nflpred import config, edges, ui
 from nflpred.data import load_games
 from nflpred.kalshi import live_td
 from nflpred.odds import fetch_odds
@@ -167,6 +167,9 @@ with st.sidebar:
     st.header("Settings")
     stake = st.number_input("Bet size (units)", min_value=0.1, max_value=100.0, value=1.0, step=0.5,
                             help="A unit is whatever you usually bet. Payouts are shown in units.")
+    boost = st.number_input("Profit boost you have (%)", min_value=0, max_value=200, value=0, step=5,
+                            help="The profit boost from your sportsbook app, if you have one. Each parlay shows "
+                                 "whether it's worth it with your boost; Best value ranks parlays by it.") / 100
     seen = sorted({b["key"] for ev in lines + props for b in ev.get("bookmakers", [])} |
                   ({"kalshi"} if len(kalshi) else set()))
     choices = seen or ["draftkings", "fanduel", "betmgm", "williamhill_us", "espnbet"]
@@ -247,6 +250,7 @@ picks = get_picks(season, week, tuple(sorted((t, c["new_id"]) for t, c in qb_swa
 picks = picks.sort_values("kickoff").reset_index(drop=True)
 now_et = pd.Timestamp.now(tz="America/New_York").tz_localize(None)     # schedule times are Eastern
 started = {f"{r.away}@{r.home}" for r in picks.itertuples() if r.kickoff <= now_et}
+open_games = {f"{r.away}@{r.home}" for r in picks.itertuples()} - started    # this week's games you can still bet
 market = market_view(lines) if lines else pd.DataFrame()
 prices = ml_prices(lines, books) if lines else pd.DataFrame(columns=["home", "away", "side", "price", "book"])
 legs_ml = ml_legs(picks, prices, market, source).assign(kind="ML")
@@ -262,6 +266,10 @@ if source != "market":
     except Exception as e:  # pragma: no cover - data download problems on the server
         td_note = f"Your touchdown model couldn't run right now ({type(e).__name__}), so market chances are shown."
 legs_td = td.assign(kind="TD") if len(td) else pd.DataFrame()
+# fair chances: the sharpest no-vig moneyline (Pinnacle first) and Kalshi's touchdown price
+legs_ml["p_fair"] = legs_ml["p_market"]
+if len(legs_td):
+    legs_td["p_fair"] = legs_td["p_kalshi"] if "p_kalshi" in legs_td else np.nan
 if len(market):
     picks = picks.merge(market, on=["home", "away"], how="left")
 else:
@@ -400,21 +408,46 @@ def parlay_html(title: str, r: dict, sub: str) -> str:
              "p": l["p_win"], "odds": american(l["price"]).replace("-", "−")}
             for l in r["legs_df"].to_dict("records")]
     return ui.parlay_card(title, None, legs, american(r["price"]).replace("-", "−"),
-                          f"{ui.stake_text(stake)} wins", money(stake * (r["price"] - 1)), r["p_all_win"], sub)
+                          f"{ui.stake_text(stake)} wins", money(stake * (r["price"] - 1)), r["p_all_win"], sub,
+                          foot=boost_foot(r))
 
 
-def risk_columns(kind: str, legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str], **kw):
+def boost_foot(r: dict) -> str:
+    """What profit boost this parlay needs to be worth it at fair chances, and what yours does."""
+    need = r.get("boost_needed", np.nan)
+    if not np.isfinite(need):
+        return ""
+    about = "" if r.get("fair_complete") else "about "
+    if need <= 0:
+        return ui.boost_line(f"Worth it without a boost: {about}{-need:.0%} more payout than fair.")
+    if need < 0.01:
+        text = "Needs less than a 1% boost to be worth it."
+    else:
+        pct = f"{about}{need:.0%}"
+        text = f"Needs {'an' if pct.startswith(('8', '11', '18')) else 'a'} {pct} boost to be worth it."
+    if boost <= 0:
+        return ui.boost_line(text)
+    if boost >= need:
+        won = stake * (r["price"] - 1) * (1 + boost)
+        return ui.boost_line(text, f"With your {boost:.0%} boost: worth it, {ui.stake_text(stake)} wins {money(won)}.")
+    return ui.boost_line(text, f"Your {boost:.0%} boost isn't enough.", good=False)
+
+
+def risk_columns(kind: str, legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str], mode: str = "likely", **kw):
     """Three parlays, one per risk level, each at a single sportsbook; two alternates under each."""
     tiers = RISK_TIERS[kind]
-    res = risk_parlays(legs, book_prices, keys, tiers, **kw)
+    res = risk_parlays(legs, book_prices, keys, tiers, objective=mode, boost=boost, **kw)
     cols = st.columns(3, gap="medium")
     for col, (name, lo, hi) in zip(cols, tiers):
         with col:
             rs = res[name]
             if not rs:
-                st.markdown(ui.empty_card(name, f"Nothing pays {american(lo)} to {american(hi)} at your sportsbooks "
-                                                f"right now. Add another sportsbook or update odds."),
-                            unsafe_allow_html=True)
+                msg = (f"No {name.lower()} parlay beats the fair price at your sportsbooks right now"
+                       + (f", even with your {boost:.0%} boost." if boost > 0 else ". A profit boost can change that.")
+                       if mode == "value" else
+                       f"Nothing pays {american(lo)} to {american(hi)} at your sportsbooks right now. Add another "
+                       f"sportsbook or update odds.")
+                st.markdown(ui.empty_card(name, msg), unsafe_allow_html=True)
                 continue
             top = rs[0]
             more = [parlay_html(f"Option {i}", r, f"All legs at {book(r['book'])}.") for i, r in enumerate(rs[1:], 2)]
@@ -454,16 +487,111 @@ with tabs[0]:
     st.markdown("".join(ui.day_list(ui.day_text(gd["kickoff"].iloc[0]), [matchup_row(g) for g in gd.itertuples()])
                         for _, gd in days), unsafe_allow_html=True)
 
+MODES = {"likely": "Most likely to hit", "value": "Best value"}
+VALUE_HINT = ("Best value: the parlays with the biggest expected payout at fair chances ({fair}), with your profit "
+              "boost counted. Without a boost every leg must pay more than its fair chance, so some weeks nothing "
+              "qualifies. Prices are from {when}: bet only at the price shown or better.")
+
+
+def for_mode(legs: pd.DataFrame, mode: str) -> pd.DataFrame:
+    """Legs of games you can still bet. In Best value the chances shown are the fair ones the
+    parlays are chosen by (Pinnacle / Kalshi), so legs without a fair chance drop out."""
+    legs = legs[legs["game"].isin(open_games)]
+    if mode == "value":
+        legs = legs.dropna(subset=["p_fair"]).assign(p_win=lambda x: x["p_fair"])
+    return legs
+
+
+def value_singles(v: pd.DataFrame, title: str) -> str:
+    """Single bets whose price beats the fair chance (with your boost), best first."""
+    if len(v):
+        v = v[v["game"].isin(open_games)].copy()
+        v["ev_b"] = v["p_fair"] * edges.boosted_price(v["price"], boost) - 1
+        v = v[v["ev_b"] >= 0.01].sort_values("ev_b", ascending=False).drop_duplicates("label").head(8)
+    rows = [{"label": r.label, "odds": f"{american(r.price).replace('-', '−')} at {esc(book(r.book))}",
+             "fair": r.p_fair, "ev": r.ev_b,
+             "pay": f"{ui.stake_text(stake)} wins <b>{money(stake * (float(edges.boosted_price(r.price, boost)) - 1))}</b>"}
+            for r in v.itertuples()] if len(v) else []
+    return ui.value_rows(title + (f" (with your {boost:.0%} boost)" if boost > 0 else ""), rows,
+                         "None right now at your sportsbooks. Prices move all week; check again after updating odds.")
+
+
+def teaser_block():
+    legs = edges.wong_legs(lines)
+    legs = legs[legs["game"].isin(open_games)] if len(legs) else legs
+    st.markdown("<div class='section-h'>Teaser of the week</div>", unsafe_allow_html=True)
+    hint("Underdogs of +1.5 to +2.5 moved up 6 points, two teams per teaser. From 2010 to 2026 legs like these hit "
+         "77% of the time (79% in games with a total under 49), and two-team teasers at −120 returned +10.5%.")
+    if len(legs) < 2:
+        notice("No Wong teaser this week yet: it needs two underdogs of +1.5 to +2.5. Lines move through the week, "
+               "so check again after updating game odds.")
+        return
+    two = legs.head(2)
+    p_all = float(np.prod(two["chance"]))
+    ev = p_all * edges.TEASER_PRICE - 1
+    card = ui.parlay_card("Teaser", None, [{"label": r.label, "p": r.chance, "odds": ""} for r in two.itertuples()],
+                          "−120", f"{ui.stake_text(stake)} wins", money(stake * (edges.TEASER_PRICE - 1)), p_all,
+                          "2 teams, 6 points, at DraftKings.",
+                          foot=ui.boost_line(f"Expected about +{ev:.0%} at −120, DraftKings' usual teaser price; check "
+                                             f"it in the app. At FanDuel's usual price (about −134) it's about "
+                                             f"+{p_all * (1 + 100 / 134) - 1:.0%}."))
+    extra = legs.iloc[2:]
+    st.markdown(f"<div class='cols1'>{card}</div>", unsafe_allow_html=True)
+    if len(extra):
+        hint("Other qualifying underdogs this week: " + ", ".join(extra["label"]) + ".")
+
+
+def promo_block():
+    st.markdown("<div class='section-h'>Turn a bonus bet or boost into money you keep</div>", unsafe_allow_html=True)
+    hint("Bet the promo on one team and cash on the other team at another sportsbook, sized so you get the same "
+         "amount back whichever team wins.")
+    c1, c2, c3, c4 = st.columns([1.2, 1, 1.2, 1])
+    kind = c1.radio("Promo", ["Bonus bet", "Profit boost"], horizontal=True, key="promo_kind")
+    amount = c2.number_input("Amount (units)", min_value=0.5, max_value=500.0, value=5.0, step=0.5, key="promo_amt")
+    promo_books = [b for b in parlay_books or [] if b != "kalshi"] or ["draftkings", "fanduel"]
+    pbook = c3.selectbox("At sportsbook", promo_books, format_func=book, key="promo_book")
+    pboost = c4.number_input("Boost (%)", min_value=5, max_value=200, value=int(round(boost * 100)) or 25, step=5,
+                             key="promo_boost", disabled=kind == "Bonus bet") / 100
+    res = edges.promo_conversions(lines, promo_books, pbook, amount, "bonus" if kind == "Bonus bet" else "boost",
+                                  pboost, n=50)
+    res = res[res["game"].isin(open_games)].head(3) if len(res) else res
+    if res.empty:
+        notice("No game has moneylines at both sportsbooks right now. Update game odds and try again.")
+        return
+    cards = []
+    what = "bonus bet" if kind == "Bonus bet" else f"{pboost:.0%} boosted bet"
+    for i, r in enumerate(res.itertuples(), 1):
+        steps = [f"Bet your {esc(ui.stake_text(r.bet_stake))} {what} on <b>{esc(TEAM_NAME.get(r.bet_team, r.bet_team))}</b> "
+                 f"at {esc(book(r.bet_book))} ({american(r.bet_price).replace('-', '−')})",
+                 f"Bet <b>{r.hedge_stake:,.2f}u</b> cash on <b>{esc(TEAM_NAME.get(r.hedge_team, r.hedge_team))}</b> "
+                 f"at {esc(book(r.hedge_book))} ({american(r.hedge_price).replace('-', '−')})"]
+        cards.append(ui.promo_card("Best" if i == 1 else f"Option {i}", steps, money(r.locked), r.rate,
+                                   f"{r.game.replace('@', ' at ')}"))
+    st.markdown(f"<div class='cols'>{''.join(cards)}</div>", unsafe_allow_html=True)
+    hint(f"Prices from {stamp(lines_path)}. Check both prices in the apps before betting: if either moved, the amount "
+         f"you keep changes. Place the second bet right after the first.")
+
+
 with tabs[1]:
     ml_bp = ml_book_prices(lines, parlay_books) if lines else pd.DataFrame()
     if ml_bp.empty:
         notice("Game odds aren't loaded yet. Use <b>Update game odds</b> in the sidebar.")
     else:
-        hint("One parlay for each risk level, all legs at one sportsbook, one team per game. Each is the parlay most "
-             "likely to hit in its payout range. Every parlay pays at least even money."
-             + (" Games that already started are left out." if started else ""))
-        risk_columns("ML", legs_ml[~legs_ml["game"].isin(started)], ml_bp, ["home", "away", "side"],
+        mode = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, key="ml_mode",
+                        label_visibility="collapsed")
+        if mode == "value":
+            hint(VALUE_HINT.format(fair="the sharpest sportsbook's price with its cut removed, Pinnacle first",
+                                   when=stamp(lines_path)))
+            st.markdown(value_singles(edges.ml_value(lines, parlay_books), "Single bets priced above fair"),
+                        unsafe_allow_html=True)
+        else:
+            hint("One parlay for each risk level, all legs at one sportsbook, one team per game. Each is the parlay "
+                 "most likely to hit in its payout range. Every parlay pays at least even money."
+                 + (" Games that already started are left out." if started else ""))
+        risk_columns("ML", for_mode(legs_ml, mode), ml_bp, ["home", "away", "side"], mode=mode,
                      max_legs=6, pool_size=18)
+        teaser_block()
+        promo_block()
 
 with tabs[2]:
     td_bp = td_book_prices(props, parlay_books) if props else pd.DataFrame()
@@ -471,12 +599,19 @@ with tabs[2]:
         notice("Sportsbook touchdown odds aren't loaded yet. Use <b>Update sportsbook touchdown odds</b> in the "
                "sidebar. Chances to score come from Kalshi; the parlays need your sportsbooks' prices.")
     else:
-        hint("One parlay for each risk level, all legs at one sportsbook, one player per game. Each is the parlay "
-             "most likely to hit in its payout range. Players priced over +700 are left out."
-             + (" Games that already started are left out." if started else "")
-             + " If a player in your parlay doesn't play, DraftKings and FanDuel void that leg and pay the rest "
-               "at lower odds.")
-        risk_columns("TD", legs_td[~legs_td["game"].isin(started)], td_bp, ["home", "away", "player"],
+        mode_td = st.radio("Show", list(MODES), format_func=MODES.get, horizontal=True, key="td_mode",
+                           label_visibility="collapsed")
+        if mode_td == "value":
+            hint(VALUE_HINT.format(fair="Kalshi's price", when=stamp(props_path)))
+            st.markdown(value_singles(edges.td_value(props, kalshi, parlay_books), "Touchdown bets priced above fair"),
+                        unsafe_allow_html=True)
+        else:
+            hint("One parlay for each risk level, all legs at one sportsbook, one player per game. Each is the parlay "
+                 "most likely to hit in its payout range. Players priced over +700 are left out."
+                 + (" Games that already started are left out." if started else "")
+                 + " If a player in your parlay doesn't play, DraftKings and FanDuel void that leg and pay the rest "
+                   "at lower odds.")
+        risk_columns("TD", for_mode(legs_td, mode_td), td_bp, ["home", "away", "player"], mode=mode_td,
                      max_legs=4, pool_size=16, max_leg_price=8.0)
 
 st.write("")
@@ -495,6 +630,14 @@ with st.expander("How to read this page"):
 - **Wins** is your profit in units (1u = your usual bet) at the best odds among your sportsbooks. Parlays use one sportsbook for every leg, the
   one that pays the most for that parlay. **Chance all hit** multiplies each leg's chance.
 - **Risk levels**: Safer parlays pay less but hit more often; Long Shot parlays pay the most and hit the least.
+- **Profit boost**: type the boost from your sportsbook app in the sidebar. Every parlay shows the boost it needs to be
+  worth it, judged by fair chances (Pinnacle's price with its cut removed for teams, Kalshi's for touchdowns).
+- **Best value** ranks parlays by expected payout at those fair chances, with your boost counted, and lists single bets
+  priced above fair. Without a boost, only legs that pay more than their fair chance are used.
+- **Teaser of the week**: two underdogs of +1.5 to +2.5 moved up 6 points. Legs like these hit 77% from 2010 to 2026,
+  and two-team teasers at −120 returned +10.5%.
+- **Bonus bets and boosts**: bet the promo on one team and cash on the other at another sportsbook; the site sizes the
+  second bet so you keep the same amount whichever team wins.
 - Sportsbooks take a cut on every leg, so over many weeks parlays lose more often than not.
 - Sports betting is legal only in some states, usually from age 21. Bet only what you can afford to lose. This is
   not financial advice. Free, confidential help: 1-800-GAMBLER.

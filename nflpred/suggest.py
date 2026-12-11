@@ -276,19 +276,22 @@ def apply_td_model(td: pd.DataFrame, model: pd.DataFrame, picks: pd.DataFrame, m
     with the best sportsbook / Kalshi price attached where one exists. Same columns as td_table, plus
     p_market (the market's chance, for reference). Players the model has no usage for are left out."""
     cols = ["home", "away", "player", "game", "team", "label", "p_win", "price", "book", "ev", "p_market", "p_source",
-            "player_id"]
+            "player_id", "p_kalshi"]
     if model is None or not len(model):
         return pd.DataFrame(columns=cols)
     m = model.merge(picks[["game_id", "home", "away"]], on="game_id", how="inner")
     m = m[m["p_model"] >= min_p].copy()
     m["key"] = m["player"].map(_norm)
     if td is not None and len(td):
-        t = td.assign(key=td["player"].map(_norm))[["home", "away", "key", "player", "price", "book", "p_win"]]
+        t = td.assign(key=td["player"].map(_norm))
+        t = t[["home", "away", "key", "player", "price", "book", "p_win"] + (["p_kalshi"] if "p_kalshi" in t else [])]
         t = t.rename(columns={"player": "mkt_player", "p_win": "p_market"}).drop_duplicates(["home", "away", "key"])
         m = m.merge(t, on=["home", "away", "key"], how="left")
         m["player"] = m["mkt_player"].fillna(m["player"])     # the sportsbooks' spelling, so parlays find prices
     else:
         m["price"] = m["book"] = m["p_market"] = np.nan
+    if "p_kalshi" not in m:
+        m["p_kalshi"] = np.nan
     m["game"] = m["away"] + "@" + m["home"]
     m["team"] = m["model_team"].where((m["model_team"] == m["home"]) | (m["model_team"] == m["away"]))
     m["p_win"] = m["p_model"]
@@ -311,47 +314,74 @@ def td_book_prices(event_odds: list, books: list[str] | None = None) -> pd.DataF
 
 def risk_parlays(legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str], tiers: list[tuple],
                  max_legs: int = 6, pool_size: int = 18, per_game: int = 2, n: int = 3,
-                 max_leg_price: float | None = None) -> dict:
-    """For each risk tier, the n parlays most likely to hit whose payout falls in the tier's range.
+                 max_leg_price: float | None = None, objective: str = "likely", boost: float = 0.0) -> dict:
+    """For each risk tier, the n best parlays whose payout falls in the tier's range.
 
+    objective "likely": the parlays most likely to hit (chances from p_win).
+    objective "value":  the parlays with the highest expected value at FAIR chances (p_fair: the
+      sharp no-vig price / Kalshi), with your profit boost applied; only parlays worth more than they
+      cost are kept, and without a boost every leg must itself beat the fair price.
     Every parlay uses ONE sportsbook's prices (a parlay is placed at one book); when the same legs
     are available at several books, the best-paying book is used. One leg per game. Legs priced
-    far above their true chance (expected value > 25%) are treated as stale and skipped.
-    legs: keys + game, label, p_win (true chance). Returns {tier name: [parlay dicts with 'book']}."""
+    far above their chance (expected value > 25%) are treated as stale and skipped.
+    legs: keys + game, label, p_win (and p_fair, tag when present). Returns {tier: [parlay dicts
+    with 'book', 'p_fair_all', 'boost_needed', 'ev_boosted']}."""
     import itertools
     out = {name: [] for name, _, _ in tiers}
-    extra = [c for c in ("tag",) if c in legs]
+    extra = [c for c in ("tag", "p_fair") if c in legs]
     base = legs.dropna(subset=["p_win"])[keys + ["game", "label", "p_win"] + extra].drop_duplicates(keys)
+    if "p_fair" not in base:
+        base["p_fair"] = np.nan
+    base["pf"] = base["p_fair"].fillna(base["p_win"])
+    value = objective == "value"
+    if value:
+        base = base.dropna(subset=["p_fair"])
     bp = book_prices[~book_prices["book"].isin(NO_PARLAYS)].merge(base, on=keys, how="inner")
     if max_leg_price is not None:
         bp = bp[bp["price"] <= max_leg_price]
-    bp = bp[(bp["p_win"] * bp["price"] - 1) <= 0.25]
+    rank_p = "pf" if value else "p_win"
+    bp = bp[(bp[rank_p] * bp["price"] - 1) <= 0.25]
+    if value and boost <= 0:
+        bp = bp[bp["pf"] * bp["price"] > 1]
     if bp.empty:
         return out
+    bp = bp.assign(leg_value=bp["pf"] * bp["price"])
     found = {name: {} for name, _, _ in tiers}
     for bk, g in bp.groupby("book"):
-        pool = (g.sort_values("p_win", ascending=False).groupby("game").head(per_game)
+        pool = (g.sort_values("leg_value" if value else "p_win", ascending=False).groupby("game").head(per_game)
                  .head(pool_size).reset_index(drop=True))
-        p, d = pool["p_win"].to_numpy(float), pool["price"].to_numpy(float)
+        p, d, f = pool["p_win"].to_numpy(float), pool["price"].to_numpy(float), pool["pf"].to_numpy(float)
         gm, lab = pool["game"].to_numpy(), pool["label"].to_numpy()
         for k in range(2, min(max_legs, len(pool)) + 1):
             for idx in itertools.combinations(range(len(pool)), k):
-                if len(set(gm[list(idx)])) < k:
+                ix = list(idx)
+                if len(set(gm[ix])) < k:
                     continue
-                price = float(np.prod(d[list(idx)]))
+                price = float(np.prod(d[ix]))
                 for name, lo, hi in tiers:
                     if lo <= price < hi:
-                        key = frozenset(lab[list(idx)])
+                        if value:
+                            score = float(np.prod(f[ix])) * (1 + (price - 1) * (1 + boost))
+                            if score <= 1:
+                                break
+                        else:
+                            score = float(np.prod(p[ix]))
+                        key = frozenset(lab[ix])
                         cur = found[name].get(key)
                         if cur is None or price > cur[1]:
-                            found[name][key] = (float(np.prod(p[list(idx)])), price, bk, list(idx), pool)
+                            found[name][key] = (score, price, bk, ix, pool)
                         break
     for name in out:
         ranked = sorted(found[name].values(), key=lambda t: (t[0], t[1]), reverse=True)[:n]
-        for p_all, price, bk, idx, pool in ranked:
+        for score, price, bk, idx, pool in ranked:
             chosen = pool.iloc[idx].reset_index(drop=True)
             r = parlay(chosen.assign(p_push=0.0))
             r["legs_df"], r["book"] = chosen, bk
+            pf_all = float(np.prod(chosen["pf"].to_numpy(float)))
+            r["p_fair_all"] = pf_all
+            r["fair_complete"] = bool(chosen["p_fair"].notna().all())
+            r["boost_needed"] = (1 / pf_all - 1) / (r["price"] - 1) - 1 if pf_all > 0 and r["price"] > 1 else np.nan
+            r["ev_boosted"] = pf_all * (1 + (r["price"] - 1) * (1 + boost)) - 1
             out[name].append(r)
     return out
 

@@ -9,4 +9,4 @@ Pipeline:
     predict (scripts/predict_week.py) -> weekly picks, win prob, projected score
 """
 
-__version__ = "1.21.1"
+__version__ = "1.22.0"

@@ -19,6 +19,13 @@ bet amount wins and the chance every leg hits. Set your bet amount and sportsboo
 sidebar. Paste your Odds API key there or put it in `.streamlit/secrets.toml`. The command-line
 tools below are still there for deeper use.
 
+**Making money** (`nflpred/edges.py`, research in `scripts/parlay_lab.py`): the parlay tabs can show
+**Best value** (parlays ranked by expected payout at fair chances: Pinnacle's no-vig moneyline, Kalshi's
+touchdown price, with your profit boost counted; plus single bets priced above fair). Every parlay card shows
+the profit boost it needs to be worth it. The ML Parlays tab adds a Wong teaser of the week (underdogs +1.5 to
++2.5 teased 6 points: 77% of legs hit 2010-2026, +10.5% at -120) and a bonus-bet / boost converter that sizes a
+hedge at a second sportsbook so you keep the same amount whichever team wins.
+
 **Who's playing** (`nflpred/injuries.py`): each game shows this week's official injury report
 (Out, Doubtful, Questionable; "Missed practice" before game statuses come out). Players ruled
 Out or Doubtful, or on injured reserve/PUP/suspended (Sleeper's free player list and the

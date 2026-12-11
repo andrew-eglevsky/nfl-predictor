@@ -115,6 +115,21 @@ CSS = f"""
 .pc-pay span {{ display: block; font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .14em; }}
 .pc-pay b {{ display: block; font-size: 19px; font-weight: 700; margin-top: 2px; font-variant-numeric: lining-nums tabular-nums; }}
 .badge {{ font-size: 12px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }}
+.boost {{ margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 13px; line-height: 1.45;
+  color: var(--muted); }}
+.boost b.yes {{ color: var(--good); font-weight: 600; }}
+.boost b.no {{ color: var(--muted); font-weight: 600; }}
+.vl {{ background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 4px 16px 6px; margin: 0 0 18px; }}
+.vl-h {{ font-size: 14px; font-weight: 600; padding: 12px 0 6px; }}
+.vl-row {{ display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 10px 0;
+  border-top: 1px solid var(--rule); }}
+.vl-num {{ text-align: right; white-space: nowrap; }}
+.vl-num b {{ display: block; color: var(--good); font-size: 17px; font-weight: 600; }}
+.vl-num span {{ font-size: 12px; color: var(--soft); }}
+.section-h {{ font-size: 19px; font-weight: 600; margin: 34px 0 4px; }}
+.cols {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }}
+.cols1 {{ max-width: 520px; }}
+@media (max-width: 760px) {{ .cols {{ grid-template-columns: 1fr; }} }}
 .badge.good {{ background: var(--good-tint); color: var(--good); }}
 .badge.fair {{ background: var(--chip); color: var(--muted); }}
 .badge.costly {{ background: var(--bad-tint); color: var(--bad); }}
@@ -282,7 +297,7 @@ def td_columns(blocks: list[str], empty: str = "") -> str:
 
 
 def parlay_card(title: str, badge: tuple[str, str] | None, legs: list[dict], pays: str, wins_label: str,
-                wins: str, chance: float, sub: str = "") -> str:
+                wins: str, chance: float, sub: str = "", foot: str = "") -> str:
     """legs: dicts with label, p (0-1), odds (text). badge: (css class, text) or None for no badge."""
     items = "".join(f"<li><span class='name'>{esc(l['label'])}</span><span class='odds'>{l['odds']}</span>"
                     f"<small>{l['p']:.0%} chance</small></li>" for l in legs)
@@ -291,7 +306,34 @@ def parlay_card(title: str, badge: tuple[str, str] | None, legs: list[dict], pay
             + (f"<p class='pc-sub'>{esc(sub)}</p>" if sub else "") + f"<ul class='pc-legs'>{items}</ul>"
             f"<div class='pc-pay'><div><span>Pays</span><b>{esc(pays)}</b></div>"
             f"<div><span>{wins_label}</span><b>{wins}</b></div>"
-            f"<div><span>Chance all hit</span><b>{chance:.0%}</b></div></div></article>")
+            f"<div><span>Chance all hit</span><b>{chance:.0%}</b></div></div>{foot}</article>")
+
+
+def boost_line(text: str, good_text: str = "", good: bool = True) -> str:
+    """Line at the foot of a parlay card: what boost it needs and what yours does."""
+    tail = f" <b class='{'yes' if good else 'no'}'>{esc(good_text)}</b>" if good_text else ""
+    return f"<div class='boost'>{esc(text)}{tail}</div>"
+
+
+def value_rows(title: str, rows: list[dict], empty: str) -> str:
+    """Single bets priced above the fair price. rows: label, odds (text), fair (0-1), ev (0-1), pay (html)."""
+    head = f"<div class='vl-h'>{esc(title)}</div>"
+    if not rows:
+        return f"<div class='vl'>{head}<p class='empty'>{esc(empty)}</p></div>"
+    items = "".join(
+        f"<div class='vl-row'><div><div class='name'>{esc(r['label'])}</div>"
+        f"<div class='line'>{r['odds']}, {r['pay']}</div></div>"
+        f"<div class='vl-num'><b>+{r['ev']:.0%}</b><span>fair chance {r['fair']:.0%}</span></div></div>" for r in rows)
+    return f"<div class='vl'>{head}{items}</div>"
+
+
+def promo_card(title: str, steps: list[str], keep: str, rate: float, sub: str = "") -> str:
+    items = "".join(f"<li><span class='name'>{s}</span></li>" for s in steps)
+    return (f"<article class='pc'><div class='pc-head'><span class='pc-title'>{esc(title)}</span></div>"
+            + (f"<p class='pc-sub'>{esc(sub)}</p>" if sub else "") + f"<ul class='pc-legs'>{items}</ul>"
+            f"<div class='pc-pay'><div><span>You keep</span><b>{keep}</b></div>"
+            f"<div><span>Of the promo</span><b>{rate:.0%}</b></div><div><span>Either team wins</span><b>Same</b></div></div>"
+            f"</article>")
 
 
 def more_options(label: str, cards: list[str]) -> str:
