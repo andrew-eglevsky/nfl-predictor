@@ -22,9 +22,19 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
+import sys
+
 import numpy as np
 import pandas as pd
 import streamlit as st
+
+# Streamlit Cloud can swap in new files without restarting Python, leaving old copies of this project's modules in
+# memory. When app.py has changed since they were loaded, drop them so the imports below load the new versions.
+_APP_STAMP = os.path.getmtime(__file__)
+if getattr(sys, "_nflpred_app_stamp", None) != _APP_STAMP:
+    for _name in [n for n in sys.modules if n == "nflpred" or n.startswith("nflpred.")]:
+        del sys.modules[_name]
+    sys._nflpred_app_stamp = _APP_STAMP
 
 from nflpred import config, edges, track, ui
 from nflpred.data import load_games
