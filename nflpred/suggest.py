@@ -314,7 +314,8 @@ def td_book_prices(event_odds: list, books: list[str] | None = None) -> pd.DataF
 
 def risk_parlays(legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str], tiers: list[tuple],
                  max_legs: int = 6, pool_size: int = 18, per_game: int = 2, n: int = 3,
-                 max_leg_price: float | None = None, objective: str = "likely", boost: float = 0.0) -> dict:
+                 max_leg_price: float | None = None, objective: str = "likely", boost: float = 0.0,
+                 min_legs: int = 2) -> dict:
     """For each risk tier, the n best parlays whose payout falls in the tier's range.
 
     objective "likely": the parlays most likely to hit (chances from p_win).
@@ -352,7 +353,7 @@ def risk_parlays(legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str],
                  .head(pool_size).reset_index(drop=True))
         p, d, f = pool["p_win"].to_numpy(float), pool["price"].to_numpy(float), pool["pf"].to_numpy(float)
         gm, lab = pool["game"].to_numpy(), pool["label"].to_numpy()
-        for k in range(2, min(max_legs, len(pool)) + 1):
+        for k in range(max(2, min_legs), min(max_legs, len(pool)) + 1):
             for idx in itertools.combinations(range(len(pool)), k):
                 ix = list(idx)
                 if len(set(gm[ix])) < k:

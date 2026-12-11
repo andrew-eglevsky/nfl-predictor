@@ -88,6 +88,24 @@ def td_value(props: list, kalshi: pd.DataFrame, books: list[str], min_ev: float 
     return v[v["ev"] >= min_ev][cols].reset_index(drop=True)
 
 
+def american_to_decimal(text: str) -> float:
+    """'+110' -> 2.10, '-120' -> 1.833; NaN when it isn't American odds."""
+    try:
+        o = float(str(text).replace("−", "-").replace("+", "").strip())
+    except ValueError:
+        return np.nan
+    if -100 < o < 100:
+        return np.nan
+    return 1 + (o / 100 if o > 0 else 100 / -o)
+
+
+def check_boost(fair: list[float], boosted_price: float) -> dict:
+    """A boosted bet (one leg or a parlay of legs from different games): fair chance that it hits,
+    the fair price, and the expected return per unit at the boosted price."""
+    p = float(np.prod(fair)) if len(fair) else np.nan
+    return {"p": p, "fair_price": 1 / p if p > 0 else np.nan, "ev": p * boosted_price - 1}
+
+
 # --------------------------------------------------------------------------- promo conversion
 
 def promo_conversions(lines: list, books: list[str], promo_book: str, amount: float, kind: str = "bonus",

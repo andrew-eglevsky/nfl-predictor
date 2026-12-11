@@ -171,6 +171,9 @@ with st.sidebar:
     boost = st.number_input("Profit boost you have (%)", min_value=0, max_value=200, value=0, step=5,
                             help="The profit boost from your sportsbook app, if you have one. Each parlay shows "
                                  "whether it's worth it with your boost; Best value ranks parlays by it.") / 100
+    boost_legs = st.number_input("Boost needs at least (legs)", min_value=1, max_value=8, value=1, step=1,
+                                 help="Many boosts only count on parlays with enough legs, e.g. FanDuel's "
+                                      "30% boost on 3+ leg parlays.") if boost > 0 else 1
     seen = sorted({b["key"] for ev in lines + props for b in ev.get("bookmakers", [])} |
                   ({"kalshi"} if len(kalshi) else set()))
     choices = seen or ["draftkings", "fanduel", "betmgm", "williamhill_us", "espnbet"]
@@ -424,10 +427,13 @@ def boost_foot(r: dict) -> str:
     if need < 0.01:
         text = "Needs less than a 1% boost to be worth it."
     else:
-        pct = f"{about}{need:.0%}"
-        text = f"Needs {'an' if pct.startswith(('8', '11', '18')) else 'a'} {pct} boost to be worth it."
+        pct = f"{need:.0%}"
+        art = "an" if pct.startswith(("8", "11", "18")) else "a"
+        text = f"Needs {'about ' if about else ''}{art} {pct} boost to be worth it."
     if boost <= 0:
         return ui.boost_line(text)
+    if r["legs"] < boost_legs:
+        return ui.boost_line(text, f"Your boost needs {boost_legs}+ legs; this has {r['legs']}.", good=False)
     if boost >= need:
         won = stake * (r["price"] - 1) * (1 + boost)
         return ui.boost_line(text, f"With your {boost:.0%} boost: worth it, {ui.stake_text(stake)} wins {money(won)}.")
@@ -437,7 +443,8 @@ def boost_foot(r: dict) -> str:
 def risk_columns(kind: str, legs: pd.DataFrame, book_prices: pd.DataFrame, keys: list[str], mode: str = "likely", **kw):
     """Three parlays, one per risk level, each at a single sportsbook; two alternates under each."""
     tiers = RISK_TIERS[kind]
-    res = risk_parlays(legs, book_prices, keys, tiers, objective=mode, boost=boost, **kw)
+    res = risk_parlays(legs, book_prices, keys, tiers, objective=mode, boost=boost,
+                       min_legs=boost_legs if mode == "value" else 2, **kw)
     cols = st.columns(3, gap="medium")
     for col, (name, lo, hi) in zip(cols, tiers):
         with col:
@@ -542,6 +549,41 @@ def teaser_block():
         hint("Other qualifying underdogs this week: " + ", ".join(extra["label"]) + ".")
 
 
+def boost_checker(kind: str, choices: pd.DataFrame):
+    """Check a boosted bet you see in a sportsbook app against fair chances."""
+    st.markdown("<div class='section-h'>Check a boost you see in the app</div>", unsafe_allow_html=True)
+    hint("Pick the legs of the boosted bet and type its boosted odds. The site compares them with fair chances ("
+         + ("Pinnacle's price with its cut removed" if kind == "ML" else "Kalshi's price") + ").")
+    if choices.empty:
+        notice("No fair prices loaded for this week yet. Update odds" + (" and Kalshi prices" if kind == "TD" else "")
+               + " in the sidebar.")
+        return
+    c1, c2 = st.columns([3, 1])
+    picked = c1.multiselect("Legs", choices["label"].tolist(), key=f"chk_{kind}")
+    odds_text = c2.text_input("Boosted odds", "+110", key=f"chk_odds_{kind}")
+    d = edges.american_to_decimal(odds_text)
+    if not picked:
+        return
+    if not np.isfinite(d):
+        notice("Type the boosted odds the way the app shows them, like +110 or −120.")
+        return
+    sel = choices[choices["label"].isin(picked)]
+    same = sel["game"].duplicated().any()
+    r = edges.check_boost(sel["p_fair"].tolist(), d)
+    verdict = (f"Worth it: about +{r['ev']:.0%} expected" if r["ev"] > 0.005 else
+               f"Not worth it: about {r['ev']:.0%} expected" if r["ev"] < -0.005 else "About break-even")
+    lines = "".join(f"<li><span class='name'>{esc(l.label)}</span><small>fair chance {l.p_fair:.0%}</small></li>"
+                    for l in sel.itertuples())
+    note = (" Two legs are from the same game; same-game legs move together, so treat this as rough." if same else "")
+    st.markdown(f"<article class='pc cols1'><div class='pc-head'><span class='pc-title'>{esc(verdict)}</span></div>"
+                f"<ul class='pc-legs'>{lines}</ul><div class='pc-pay'><div><span>Boosted odds</span>"
+                f"<b>{esc(american(d).replace('-', '−'))}</b></div><div><span>Fair odds</span>"
+                f"<b>{esc(american(r['fair_price']).replace('-', '−'))}</b></div><div><span>Chance all hit</span>"
+                f"<b>{r['p']:.0%}</b></div></div>"
+                + (f"<div class='boost'>{esc(note.strip())}</div>" if note else "") + "</article>",
+                unsafe_allow_html=True)
+
+
 def promo_block():
     st.markdown("<div class='section-h'>Turn a bonus bet or boost into money you keep</div>", unsafe_allow_html=True)
     hint("Bet the promo on one team and cash on the other team at another sportsbook, sized so you get the same "
@@ -592,6 +634,13 @@ with tabs[1]:
         risk_columns("ML", for_mode(legs_ml, mode), ml_bp, ["home", "away", "side"], mode=mode,
                      max_legs=6, pool_size=18)
         teaser_block()
+        fm = edges.fair_ml(lines)
+        if len(fm):
+            fm = fm.assign(game=fm["away"] + "@" + fm["home"],
+                           label=lambda x: np.where(x["side"] == "home", x["home"], x["away"]))
+            fm["label"] = fm["label"].map(lambda t: f"{TEAM_NAME.get(t, t)} to win")
+            fm = fm[fm["game"].isin(open_games)].sort_values("label")
+        boost_checker("ML", fm)
         promo_block()
 
 with tabs[2]:
@@ -614,6 +663,13 @@ with tabs[2]:
                    "at lower odds.")
         risk_columns("TD", for_mode(legs_td, mode_td), td_bp, ["home", "away", "player"], mode=mode_td,
                      max_legs=4, pool_size=16, max_leg_price=8.0)
+        kc = kalshi.dropna(subset=["p_kalshi"]) if len(kalshi) and "p_kalshi" in kalshi else pd.DataFrame()
+        if len(kc):
+            kc = kc.assign(game=kc["away"] + "@" + kc["home"], label=kc["player"] + " to score",
+                           p_fair=kc["p_kalshi"])
+            kc = kc[kc["game"].isin(open_games)].sort_values("volume", ascending=False).drop_duplicates("label")
+            kc = kc.sort_values("label")
+        boost_checker("TD", kc)
 
 st.write("")
 with st.expander("How to read this page"):
