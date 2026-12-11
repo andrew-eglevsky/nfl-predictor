@@ -19,6 +19,7 @@ import json
 import os
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import numpy as np
@@ -74,8 +75,8 @@ def latest(pattern: str) -> Path | None:
 def stamp(p: Path | None) -> str:
     if not p:
         return "Not loaded yet"
-    t = datetime.fromtimestamp(p.stat().st_mtime)
-    return f"{t:%a}, {t:%b} {t.day} at {ui.clock(t)}"
+    t = datetime.fromtimestamp(p.stat().st_mtime, ZoneInfo("America/New_York"))     # the server runs on UTC
+    return f"{t:%a}, {t:%b} {t.day} at {ui.clock(t)} ET"
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Loading this week's games...")
